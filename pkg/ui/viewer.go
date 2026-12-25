@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/last9/rex-telemetry/pkg/model"
 	"github.com/last9/rex-telemetry/pkg/rpc"
@@ -156,18 +158,51 @@ func RunInteractive(state *rpc.BlockState) error {
 	showInspector := true
 	filterMode := false
 	filterInput := state.Query
-	buf := make([]byte, 8)
+
+	keyCh := make(chan []byte, 32)
+	go func() {
+		buf := make([]byte, 32)
+		var pending []byte
+		for {
+			n, err := os.Stdin.Read(buf)
+			if err != nil || n == 0 {
+				if len(pending) > 0 {
+					keyCh <- pending
+				}
+				close(keyCh)
+				return
+			}
+			pending = append(pending, buf[:n]...)
+			var keys [][]byte
+			keys, pending = splitKeys(pending)
+			for _, k := range keys {
+				keyCh <- k
+			}
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	for {
 		render(state, showInspector, filterMode, filterInput)
-		n, err := os.Stdin.Read(buf)
-		if err != nil || n == 0 {
+		var b []byte
+		select {
+		case <-sigCh:
 			return nil
+		case k, ok := <-keyCh:
+			if !ok {
+				return nil
+			}
+			b = k
 		}
-		b := buf[:n]
+		n := len(b)
 
 		if filterMode {
 			switch {
+			case b[0] == 3: // Ctrl-C always exits cleanly
+				return nil
 			case b[0] == 27: // Esc cancels filter typing
 				filterMode = false
 				filterInput = state.Query

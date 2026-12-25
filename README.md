@@ -6,6 +6,10 @@ Built by [Last9](https://last9.io) under the Apache 2.0 license.
 
 > **Thesis:** MCP gave coding agents structured access to production telemetry. Rex Blocks give humans a localhost-speed native UI over that exact same MCP data, while letting humans and agents share the exact same live selection.
 
+[![Watch the 90-second demo on X](docs/demo-preview.png)](https://x.com/nishantmodak/status/2136316501527531524)
+
+*[Watch the 90-second live demo on X →](https://x.com/nishantmodak/status/2136316501527531524)*
+
 ## What It Does
 
 `rex-telemetry` ships two composable, non-terminal Rex block flavors from a single zero-dependency Go binary:
@@ -28,9 +32,16 @@ Built by [Last9](https://last9.io) under the Apache 2.0 license.
 
 ## Quickstart (Pre-SDK Core + Rex `1.1.0-preview.4` Bridge)
 
-While Superlogical's public Block SDK is pending, the Go core, interactive viewer, and Last9 MCP client work today:
+Install directly with Go 1.24+ or build from source:
 
 ```bash
+go install github.com/last9/rex-telemetry/cmd/rex-block-telemetry@latest
+```
+
+Or clone and run locally (copy `.env.example` to `.env` for live Last9 MCP):
+
+```bash
+cp .env.example .env                       # set LAST9_ORG and LAST9_REFRESH_TOKEN
 make test                                  # run OTLP, JSONL, pprof, MCP, and PromQL tests
 make run                                   # inspect testdata/sample.otlp.json as JSON
 make view                                  # open interactive trace waterfall + live RPC socket

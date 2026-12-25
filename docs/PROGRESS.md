@@ -1,21 +1,19 @@
 # Progress & Resume Log
 
 **Last updated:** 2026-12-24
-**Repo target:** `github.com/last9/rex-telemetry` (Apache 2.0)
-**Toolchain:** Go 1.27.3 (`darwin/arm64`)
+**Repo:** `github.com/last9/rex-telemetry` (Apache 2.0)
+**Toolchain:** Go 1.24+ (zero external dependencies)
 
 ## Completed
-- [x] Studied Mitchell Hashimoto's Dec 21 non-terminal Rex Blocks demo (full 10-minute video) and Rex Server API docs (`block`, `block_creator`, `data.connect`, `server.plugin_restart`, `rex.plugin`).
-- [x] Defined v0.1 scope in [SPEC-v0.1.md](SPEC-v0.1.md) (offline file opener + live Last9 explorer, zero PTY, zero bloat).
-- [x] Defined structured agent-introspection contract in [BLOCK-API.md](BLOCK-API.md).
-- [x] Initialized Go module and core packages (`pkg/model`, `pkg/parsers`, `pkg/rpc`, `cmd/rex-block-telemetry`).
-- [x] Inspected live `rex 1.1.0-preview.4` (API rev 69) creators (`com.superlogical.fs.browser`, `com.superlogical.viewer.file`, `com.superlogical.audio`) and saved conventions in [REX-1.1-PREVIEW-SCHEMAS.md](REX-1.1-PREVIEW-SCHEMAS.md).
-- [x] Implemented stdlib `.pprof` protobuf/gzip parser (`pkg/parsers/pprof.go`) with unit tests.
-- [x] Implemented live Last9 / Prometheus PromQL client (`pkg/last9/client.go`) with `httptest` unit tests.
-- [x] Implemented interactive `view` mode (`pkg/ui/viewer.go`) + live Unix socket RPC (`pkg/rpc/socket.go`: `selected`, `context`, `trace_waterfall`) so agents in adjacent Rex panes can query highlighted telemetry.
-- [x] Implemented Rex `1.1.0-preview.4` Lua bridge (`rex/telemetry.lua`) reading `com.superlogical.fs.selected` -> opening `rex-block-telemetry view` in a split or floating layer (`session.new_layer`).
+- [x] Defined v0.1 scope in [SPEC-v0.1.md](SPEC-v0.1.md) and typed Block API in [BLOCK-API.md](BLOCK-API.md).
+- [x] Extracted Rex `1.1.0-preview.4` (API rev 69) conventions in [REX-1.1-PREVIEW-SCHEMAS.md](REX-1.1-PREVIEW-SCHEMAS.md).
+- [x] Implemented stdlib decoders for OTLP/JSON traces, JSONL logs (ANSI-sanitized), and raw/gzipped `.pprof` profiles (all sample types, formatted units, callers/callees call graph, live source snippet preview).
+- [x] Implemented stdlib Last9 MCP Streamable HTTP client (`LAST9_ORG` + `LAST9_REFRESH_TOKEN` OAuth exchange, JSON + SSE, strict JSON-RPC ID validation) and `mcp status [--json]`.
+- [x] Built file-browser-style **Last9 MCP Explorer** (`make explore`: Services / Exceptions -> Traces -> Nested Span Waterfall with `PageDown`/`PageUp`/`Ctrl+d`/`Ctrl+u` scrolling and live filter).
+- [x] Built **two-way Human <-> Agent collaboration** over Darwin-safe per-pane Unix sockets (`selected` / `Option+Cmd+A` pane picker -> side agent; `focus --service/--trace/--span/--view` with deadlines -> explorer).
+- [x] Verified under `go test -race -count=1 ./...` and `go vet ./...`, and shipped public repo + live demo.
 
-## Next Steps (When Resuming)
-- [ ] Reach out to Mitchell / Superlogical for early Block SDK access to replace `pkg/ui` + Unix socket with a native `rex.plugin` adapter (`internal/rexsdk`).
+## Next Steps
+- [ ] Wire `internal/rexsdk` adapter as soon as Superlogical publishes the Rex Block SDK (replacing `pkg/ui` with a native non-terminal `rex.plugin` creator + `Enter` file openers + cross-host `drag`/`drop`).
+- [ ] Add `[3] Alerts` tab (`get_alerts`), on-demand span attributes (`Enter` on a span), and correlated logs pivot (`L` -> `get_related_logs`) in the explorer.
 - [ ] Add `.parquet` reader in `pkg/parsers/parquet.go`.
-- [ ] Add live Last9 traces/logs endpoints to `pkg/last9` alongside PromQL.
