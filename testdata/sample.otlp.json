@@ -1,0 +1,37 @@
+{
+  "resourceSpans": [{
+    "resource": {
+      "attributes": [
+        {"key": "service.name", "value": {"stringValue": "checkout-api"}}
+      ]
+    },
+    "scopeSpans": [{
+      "spans": [
+        {
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "spanId": "00f067aa0ba902b7",
+          "name": "POST /v1/checkout",
+          "startTimeUnixNano": "1700000000000000000",
+          "endTimeUnixNano": "1700000000450000000",
+          "status": {"code": 2},
+          "attributes": [
+            {"key": "http.status_code", "value": {"intValue": 500}}
+          ]
+        },
+        {
+          "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+          "spanId": "11a067aa0ba902b8",
+          "parentSpanId": "00f067aa0ba902b7",
+          "name": "SELECT gift_inventory",
+          "startTimeUnixNano": "1700000000010000000",
+          "endTimeUnixNano": "1700000000430000000",
+          "status": {"code": 2},
+          "attributes": [
+            {"key": "db.system", "value": {"stringValue": "postgresql"}},
+            {"key": "code.filepath", "value": {"stringValue": "checkout/inventory.go"}}
+          ]
+        }
+      ]
+    }]
+  }]
+}
