@@ -25,17 +25,18 @@ Rex Blocks are not terminal emulators. They are remote, runtime-registered appli
   - `.parquet` (Phase 2 of v0.1): schema inspection + fast columnar scroll over ClickHouse/OTel exports.
 - **Security:** Strictly read-only, escape-sequence sanitized, bounded memory streaming for large files.
 
-### Flavor B: `io.last9.telemetry.explorer` (Live Telemetry Explorer)
+### Flavor B: `io.last9.telemetry.explorer` (Live MCP-Backed Telemetry Explorer)
 - **Data backends:**
-  - Last9 Managed SaaS or **Glassbox (BYOC)** inside the customer's AWS/GCP VPC (configured via `rex.plugin` env: `LAST9_ENDPOINT`, `LAST9_API_KEY`).
+  - **Last9 MCP** (primary live backend for Managed SaaS and **Glassbox BYOC** inside the customer's AWS/GCP VPC): renders `get_service_summary`, `get_service_traces`, `get_trace_waterfall`, `get_emerging_log_patterns`, `get_top_functions`, `get_database_slow_queries`, and `prometheus_instant_query` natively inside Rex so humans do not have to read raw JSON inside an agent chat.
   - Standard Prometheus HTTP API (`PROMETHEUS_URL`) for open-protocol fallback.
 - **Views:**
   - `1` Traces: slow/error traces for a service -> `Space` opens floating waterfall layer (`session.new_layer`), `Enter` opens peer `io.last9.telemetry.viewer` block.
   - `2` Logs: live structured log rows + ClickHouse emerging patterns.
-  - `3` Metrics: PromQL instant/range sparklines and high-cardinality label breakdown.
+  - `3` Profiles & Metrics: continuous profile hot functions, PromQL sparklines, and high-cardinality label breakdown.
 - **Drag-and-drop (`data.connect`):**
-  - Drag a selected trace out of the explorer -> drops `.otlp.json` into Finder or onto a remote devbox filesystem block.
+  - Drag a selected trace out of the explorer (`kind: "data"`, `application/json`, no temp files) -> drops `.otlp.json` into Finder or onto a remote devbox filesystem block.
   - Drop a `.pprof` or `.otlp.json` file onto the block -> opens it immediately.
+- **Protocol alignment:** Method and action shapes follow Rex `1.1.0-preview.4` (API rev 69) conventions documented in [REX-1.1-PREVIEW-SCHEMAS.md](REX-1.1-PREVIEW-SCHEMAS.md).
 
 ## 3. UI Paradigm Plan
 

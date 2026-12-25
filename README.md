@@ -4,53 +4,74 @@ Open-source **Rex Block** plugin (`io.last9.telemetry`) for inspecting telemetry
 
 Built by [Last9](https://last9.io) under the Apache 2.0 license.
 
+> **Thesis:** MCP gave coding agents structured access to production telemetry. Rex Blocks give humans a localhost-speed native UI over that exact same MCP data, while letting humans and agents share the exact same live selection.
+
 ## What It Does
 
-`rex-telemetry` ships two composable, non-terminal Rex block flavors from a single Go binary:
+`rex-telemetry` ships two composable, non-terminal Rex block flavors from a single zero-dependency Go binary:
 
 1. **`io.last9.telemetry.viewer` (Offline File Opener, Zero Account Required):**
    Registers as a native Rex opener for telemetry files on local or remote hosts:
-   - `*.pprof` / `*.pb.gz` (CPU and heap profiles -> top functions and call tree)
+   - `*.pprof` / `*.pb.gz` (CPU and heap profiles -> flat%/cum% top functions and `file:line`)
    - `*.otlp.json` (OpenTelemetry trace dumps -> interactive span waterfall and attributes)
-   - `*.jsonl` / `*.ndjson` (structured logs -> fast columnar filter and pattern grouping)
-   - `*.parquet` (ClickHouse / OTel exports -> schema and virtualized scrolling)
+   - `*.jsonl` / `*.ndjson` (structured logs -> fast columnar filter with ANSI sanitization)
+   - `*.parquet` (ClickHouse / OTel exports, planned for v0.1)
 
-2. **`io.last9.telemetry.explorer` (Live Workspace Explorer):**
-   Connects to a live Last9 workspace (Managed SaaS or Glassbox BYOC inside your VPC) or a standard Prometheus/OTel endpoint:
-   - Keyboard-first **Traces**, **Logs**, and **Metrics (PromQL)** views with zero PTY overhead
+2. **`io.last9.telemetry.explorer` (Live MCP-Backed Explorer):**
+   Connects to **Last9 MCP** (Managed SaaS or Glassbox BYOC inside your VPC) or a standard Prometheus HTTP API:
+   - Keyboard-first **Traces**, **Logs**, **Profiles**, and **Metrics (PromQL)** views with zero PTY overhead
    - Floating trace inspection via Rex layers (`session.new_layer`)
-   - Cross-host drag-and-drop export (`rex.data.bytes.v1`) to Finder or remote devboxes
+   - Cross-host drag-and-drop (`kind: "data"`, `rex.data.bytes.v1`) to Finder or remote devboxes without temp files
 
-3. **MCP-Like Agent Introspection:**
-   Exposes typed block methods (`selection`, `context`, `trace_waterfall`, `set_filter`, `export_artifact`) to the Rex server so coding agents in adjacent panes can inspect what you highlighted without reading the screen or sending keystrokes.
+3. **Shared Human + Agent Introspection:**
+   Exposes typed block methods aligned with Rex `1.1.0-preview.4` (API rev 69) conventions (`selected`, `context`, `trace_waterfall`, `filter`, `clear_filter`, `show_view`, `toggle_inspector`, `drag`, `drop`) so coding agents in adjacent panes can inspect whatever span, log, or profile frame you highlighted without reading the screen.
+
+## Quickstart (Pre-SDK Core + Rex `1.1.0-preview.4` Bridge)
+
+While Superlogical's public Block SDK is pending, the Go core and CLI/interactive viewer work today:
+
+```bash
+make test                                  # run OTLP, JSONL, pprof, and PromQL tests
+make run                                   # inspect testdata/sample.otlp.json as JSON
+make view                                  # open interactive trace waterfall + live RPC socket
+```
+
+While `make view` is running, query the live highlighted span/log/frame from another Rex pane (or coding agent):
+
+```bash
+./rex-block-telemetry selected
+./rex-block-telemetry context
+```
+
+To open the currently selected file in Rex's `com.superlogical.fs.browser` with `Option+Cmd+T`, load `rex/telemetry.lua` from `~/.config/rex/init.lua`:
+
+```lua
+local tel = dofile("/path/to/rex-telemetry/rex/telemetry.lua")
+tel.setup({ repo_dir = "/path/to/rex-telemetry", bin = "/path/to/rex-telemetry/rex-block-telemetry" })
+```
 
 ## Project Layout
 
 ```text
 rex-telemetry/
-├── README.md                  # Overview and goals
-├── LICENSE                    # Apache 2.0
-├── go.mod                     # Zero-dependency core module (Go 1.27+)
+├── Makefile                    # build, test, run, view, clean
+├── LICENSE                     # Apache 2.0
+├── go.mod                      # Zero-dependency Go module
 ├── docs/
-│   ├── SPEC-v0.1.md           # Full v0.1 scope, flavors, openers, non-goals
-│   ├── BLOCK-API.md           # Typed block RPC methods & event schemas
-│   └── PROGRESS.md            # Resumable build checklist and next steps
+│   ├── SPEC-v0.1.md            # v0.1 scope, flavors, MCP backend, non-goals
+│   ├── BLOCK-API.md            # Typed block RPC methods & event schemas
+│   ├── REX-1.1-PREVIEW-SCHEMAS.md # Extracted Rex 1.1.0-preview.4 (rev 69) conventions
+│   └── PROGRESS.md             # Build status and milestones
 ├── pkg/
-│   ├── model/                 # Core telemetry structs (Span, Trace, LogRow, ProfileNode, Selection)
-│   ├── parsers/               # Zero-dep OTLP JSON + JSONL parsers (pprof & Parquet next)
-│   └── rpc/                   # Structured Block API handler (selection, context, set_filter, etc.)
+│   ├── model/                  # Span, Trace, LogRow, ProfileNode, Selection, Context
+│   ├── parsers/                # Stdlib OTLP JSON, JSONL, and protobuf/gzip pprof decoders
+│   ├── last9/                  # Live Last9 / PromQL client (MCP transport next)
+│   ├── rpc/                    # BlockState methods + local Unix socket RPC
+│   └── ui/                     # Thin interactive viewer (swapped for Block SDK on release)
+├── rex/
+│   └── telemetry.lua           # Rex 1.1.0-preview.4 bridge for com.superlogical.fs.browser
+├── testdata/
+│   └── sample.otlp.json        # Sample OTLP trace fixture
 └── cmd/
-    └── rex-block-telemetry/   # Entrypoint (CLI inspect harness now; Rex Block SDK adapter on release)
+    └── rex-block-telemetry/    # Binary entrypoint (inspect, view, selected, context, promql)
 ```
-
-## Quick Test (Core Engine)
-
-```bash
-go test ./...
-```
-
-## Documentation & Resume
-
-- Read [docs/SPEC-v0.1.md](docs/SPEC-v0.1.md) for the v0.1 architecture and design boundaries.
-- Read [docs/BLOCK-API.md](docs/BLOCK-API.md) for the exact Rex block method and event contract.
-- Read [docs/PROGRESS.md](docs/PROGRESS.md) to pick up where we left off.

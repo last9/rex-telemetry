@@ -1,28 +1,32 @@
 -- Rex 1.1.0-preview.4 Lua bridge for rex-telemetry
 -- Load from ~/.config/rex/init.lua:
---   local tel = dofile("/Users/nishantmodak/projects/playground/rex-telemetry/rex/telemetry.lua")
---   tel.setup()
+--   local tel = dofile(os.getenv("HOME") .. "/path/to/rex-telemetry/rex/telemetry.lua")
+--   tel.setup({ bin = "rex-block-telemetry" })
 
 local M = {}
 
-local REPO_DIR = "/Users/nishantmodak/projects/playground/rex-telemetry"
-local BIN = REPO_DIR .. "/rex-block-telemetry"
-
-local function selected_file_path(ctx)
-  local res, err = rex.block.call("com.superlogical.fs", "selected", {})
-  if err ~= nil or res == nil or res.items == nil or #res.items == 0 then
-    return nil, "Focus a com.superlogical.fs.browser block with a file selected"
-  end
-  return res.items[1].path, nil
+local function resolve_paths(opts)
+  opts = opts or {}
+  local repo_dir = opts.repo_dir or "."
+  local bin = opts.bin or "rex-block-telemetry"
+  return repo_dir, bin
 end
 
-function M.open_selected(ctx, floating)
-  local path, err = selected_file_path(ctx)
+local function selected_file_path()
+  local res, err = rex.block.call("com.superlogical.fs", "selected", {})
+  if err ~= nil or res == nil or res.items == nil or #res.items == 0 then
+    return nil
+  end
+  return res.items[1].path
+end
+
+function M.open_selected(opts, floating)
+  local repo_dir, bin = resolve_paths(opts)
+  local path = selected_file_path()
   if path == nil then
     path = rex.ui.input{
       title = "Open Telemetry File (.otlp.json, .jsonl, .pprof)",
-      placeholder = REPO_DIR .. "/testdata/sample.otlp.json",
-      value = REPO_DIR .. "/testdata/sample.otlp.json",
+      placeholder = "testdata/sample.otlp.json",
       confirm = "Open",
     }
     if path == nil or path == "" then return end
@@ -31,8 +35,8 @@ function M.open_selected(ctx, floating)
   local block = rex.layout.block{
     flavor = "com.superlogical.terminal.shell",
     options = {
-      cwd = REPO_DIR,
-      command = { BIN, "view", path },
+      cwd = repo_dir,
+      command = { bin, "view", path },
     },
   }
 
@@ -52,7 +56,8 @@ function M.open_selected(ctx, floating)
   end
 end
 
-function M.query_promql()
+function M.query_promql(opts)
+  local repo_dir, bin = resolve_paths(opts)
   local expr = rex.ui.input{
     title = "Last9 / Prometheus Instant Query (PromQL)",
     placeholder = "up",
@@ -68,8 +73,8 @@ function M.query_promql()
     layout = rex.layout.block{
       flavor = "com.superlogical.terminal.shell",
       options = {
-        cwd = REPO_DIR,
-        command = { "sh", "-c", BIN .. " promql " .. string.format("%q", expr) .. "; echo ''; read -n 1 -s -r -p 'Press any key to close...'" },
+        cwd = repo_dir,
+        command = { "sh", "-c", bin .. " promql " .. string.format("%q", expr) .. "; echo ''; read -n 1 -s -r -p 'Press any key to close...'" },
       },
     },
   }
@@ -82,19 +87,19 @@ function M.setup(opts)
   rex.action{
     name = "telemetry_open_selected",
     title = "Telemetry: View Selected File in Split",
-    run = function(ctx) M.open_selected(ctx, false) end,
+    run = function() M.open_selected(opts, false) end,
   }
 
   rex.action{
     name = "telemetry_open_floating",
     title = "Telemetry: View Selected File in Floating Layer",
-    run = function(ctx) M.open_selected(ctx, true) end,
+    run = function() M.open_selected(opts, true) end,
   }
 
   rex.action{
     name = "telemetry_promql",
     title = "Telemetry: Run Live PromQL Query…",
-    run = function() M.query_promql() end,
+    run = function() M.query_promql(opts) end,
   }
 
   rex.bind(key, "telemetry_open_selected")
