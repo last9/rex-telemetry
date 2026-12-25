@@ -97,8 +97,10 @@ local tel = dofile("/path/to/rex-telemetry/rex/telemetry.lua")
 tel.setup({ repo_dir = "/path/to/rex-telemetry", bin = "/path/to/rex-telemetry/rex-block-telemetry" })
 ```
 
-This binds **`Option+Cmd+T`** (open the file selected in `com.superlogical.fs.browser`) and registers five Command Palette actions:
-- `Telemetry: View Selected File in Split`
+This binds **`Option+Cmd+T`** (open the file selected in `com.superlogical.fs.browser`), **`Option+Cmd+A`** (send the currently selected Service / Exception / Trace / Span / pprof frame straight into the adjacent agent pane), and registers seven Command Palette actions:
+- `Telemetry: Explore Last9 (Services · Exceptions · Traces)`
+- `Telemetry: Send Selected to Side Agent` (`Option+Cmd+A`)
+- `Telemetry: View Selected File in Split` (`Option+Cmd+T`)
 - `Telemetry: View Selected File in Floating Layer`
 - `Telemetry: Open Live Last9 Trace (MCP)…`
 - `Telemetry: Open Live Last9 Profile (MCP)…`
