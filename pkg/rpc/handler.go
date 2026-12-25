@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -17,9 +18,11 @@ type BlockState struct {
 	Source       string
 	Service      string
 	Query        string
+	SortBy       string // cum | flat | name
 	Traces       []model.Trace
 	Logs         []model.LogRow
 	Profile      []model.ProfileNode
+	ProfileData  *model.ProfileData
 	SelectedIdx  int
 	SelectedSpan int
 }
@@ -34,41 +37,75 @@ func (s *BlockState) MoveSelection(delta int) {
 			return
 		}
 		spans := len(s.Traces[s.SelectedIdx].Spans)
-		next := s.SelectedSpan + delta
-		if next < 0 {
-			next = 0
-		}
-		if next >= spans {
-			next = spans - 1
-		}
-		s.SelectedSpan = next
+		s.SelectedSpan = clamp(s.SelectedSpan+delta, 0, spans-1)
 	case "logs":
 		n := len(s.filteredLogsLocked())
-		if n == 0 {
-			return
-		}
-		next := s.SelectedIdx + delta
-		if next < 0 {
-			next = 0
-		}
-		if next >= n {
-			next = n - 1
-		}
-		s.SelectedIdx = next
+		s.SelectedIdx = clamp(s.SelectedIdx+delta, 0, n-1)
 	case "profile":
-		n := len(s.Profile)
-		if n == 0 {
-			return
-		}
-		next := s.SelectedIdx + delta
-		if next < 0 {
-			next = 0
-		}
-		if next >= n {
-			next = n - 1
-		}
-		s.SelectedIdx = next
+		n := len(s.filteredProfileLocked())
+		s.SelectedIdx = clamp(s.SelectedIdx+delta, 0, n-1)
 	}
+}
+
+// JumpTo sets the cursor to top (0) or bottom (last item).
+func (s *BlockState) JumpTo(bottom bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !bottom {
+		if s.View == "traces" {
+			s.SelectedSpan = 0
+		} else {
+			s.SelectedIdx = 0
+		}
+		return
+	}
+	switch s.View {
+	case "traces":
+		if len(s.Traces) > 0 {
+			s.SelectedSpan = max(0, len(s.Traces[s.SelectedIdx].Spans)-1)
+		}
+	case "logs":
+		s.SelectedIdx = max(0, len(s.filteredLogsLocked())-1)
+	case "profile":
+		s.SelectedIdx = max(0, len(s.filteredProfileLocked())-1)
+	}
+}
+
+// CycleSampleType switches to the next sample type in a multi-metric pprof file.
+func (s *BlockState) CycleSampleType() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ProfileData == nil || len(s.ProfileData.SampleTypes) <= 1 {
+		return
+	}
+	s.ProfileData.ActiveType = (s.ProfileData.ActiveType + 1) % len(s.ProfileData.SampleTypes)
+	s.SelectedIdx = 0
+}
+
+// CycleSort switches profile sorting between cum -> flat -> name.
+func (s *BlockState) CycleSort() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch s.SortBy {
+	case "", "cum":
+		s.SortBy = "flat"
+	case "flat":
+		s.SortBy = "name"
+	default:
+		s.SortBy = "cum"
+	}
+	s.SelectedIdx = 0
+}
+
+// ActiveSampleType returns the currently selected pprof sample type metadata, if any.
+func (s *BlockState) ActiveSampleType() *model.ProfileSampleType {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.ProfileData == nil || len(s.ProfileData.SampleTypes) == 0 {
+		return nil
+	}
+	st := s.ProfileData.SampleTypes[s.ProfileData.ActiveType]
+	return &st
 }
 
 // Selection implements io.last9.telemetry.selection.
@@ -108,10 +145,11 @@ func (s *BlockState) Selection() model.Selection {
 			Log:     &row,
 		}
 	case "profile":
-		if s.SelectedIdx < 0 || s.SelectedIdx >= len(s.Profile) {
+		nodes := s.filteredProfileLocked()
+		if s.SelectedIdx < 0 || s.SelectedIdx >= len(nodes) {
 			return model.Selection{Kind: "none", Source: s.Source}
 		}
-		node := s.Profile[s.SelectedIdx]
+		node := nodes[s.SelectedIdx]
 		return model.Selection{
 			Kind:        "profile_node",
 			Source:      s.Source,
@@ -136,19 +174,30 @@ func (s *BlockState) Context() model.Context {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	count := len(s.Traces)
+	sampleType := ""
+	sortBy := s.SortBy
 	switch s.View {
 	case "logs":
 		count = len(s.filteredLogsLocked())
 	case "profile":
-		count = len(s.Profile)
+		count = len(s.filteredProfileLocked())
+		if sortBy == "" {
+			sortBy = "cum"
+		}
+		if s.ProfileData != nil && len(s.ProfileData.SampleTypes) > 0 {
+			st := s.ProfileData.SampleTypes[s.ProfileData.ActiveType]
+			sampleType = st.Type + "/" + st.Unit
+		}
 	}
 	return model.Context{
-		Flavor:   s.Flavor,
-		View:     s.View,
-		Source:   s.Source,
-		Service:  s.Service,
-		Query:    s.Query,
-		RowCount: count,
+		Flavor:     s.Flavor,
+		View:       s.View,
+		Source:     s.Source,
+		Service:    s.Service,
+		Query:      s.Query,
+		SampleType: sampleType,
+		SortBy:     sortBy,
+		RowCount:   count,
 	}
 }
 
@@ -186,7 +235,7 @@ func (s *BlockState) SetFilter(query, view string) int {
 	case "logs":
 		return len(s.filteredLogsLocked())
 	case "profile":
-		return len(s.Profile)
+		return len(s.filteredProfileLocked())
 	default:
 		return len(s.Traces)
 	}
@@ -197,6 +246,54 @@ func (s *BlockState) FilteredLogs() []model.LogRow {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.filteredLogsLocked()
+}
+
+// FilteredProfile returns profile nodes for the active sample type, filtered and sorted.
+func (s *BlockState) FilteredProfile() []model.ProfileNode {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.filteredProfileLocked()
+}
+
+func (s *BlockState) filteredProfileLocked() []model.ProfileNode {
+	var src []model.ProfileNode
+	if s.ProfileData != nil && s.ProfileData.ActiveType < len(s.ProfileData.NodesByType) {
+		src = s.ProfileData.NodesByType[s.ProfileData.ActiveType]
+	} else {
+		src = s.Profile
+	}
+
+	q := strings.ToLower(s.Query)
+	out := make([]model.ProfileNode, 0, len(src))
+	for _, nd := range src {
+		if q == "" ||
+			strings.Contains(strings.ToLower(nd.Function), q) ||
+			strings.Contains(strings.ToLower(nd.File), q) {
+			out = append(out, nd)
+		}
+	}
+
+	sortBy := s.SortBy
+	if sortBy == "" {
+		sortBy = "cum"
+	}
+	sort.Slice(out, func(i, j int) bool {
+		switch sortBy {
+		case "flat":
+			if out[i].FlatValue != out[j].FlatValue {
+				return out[i].FlatValue > out[j].FlatValue
+			}
+			return out[i].CumValue > out[j].CumValue
+		case "name":
+			return out[i].Function < out[j].Function
+		default:
+			if out[i].CumValue != out[j].CumValue {
+				return out[i].CumValue > out[j].CumValue
+			}
+			return out[i].FlatValue > out[j].FlatValue
+		}
+	})
+	return out
 }
 
 func (s *BlockState) filteredLogsLocked() []model.LogRow {
@@ -214,4 +311,17 @@ func (s *BlockState) filteredLogsLocked() []model.LogRow {
 		}
 	}
 	return out
+}
+
+func clamp(v, lo, hi int) int {
+	if hi < lo {
+		return lo
+	}
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

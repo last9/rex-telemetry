@@ -19,11 +19,16 @@ func appendBytesField(dst []byte, field uint64, val []byte) []byte {
 }
 
 func TestParsePprofGzipped(t *testing.T) {
-	// Build a minimal valid pprof protobuf with 2 functions and 1 sample.
+	// Build a minimal valid pprof protobuf with sample_type, 2 functions, and 1 sample.
 	var profile []byte
-	for _, s := range []string{"", "checkout.ProcessOrder", "checkout/order.go", "db.QueryInventory", "db/pool.go"} {
+	for _, s := range []string{"", "checkout.ProcessOrder", "checkout/order.go", "db.QueryInventory", "db/pool.go", "alloc_space", "bytes"} {
 		profile = appendBytesField(profile, 6, []byte(s))
 	}
+
+	var vt []byte
+	vt = appendVarintField(vt, 1, 5) // alloc_space
+	vt = appendVarintField(vt, 2, 6) // bytes
+	profile = appendBytesField(profile, 1, vt)
 
 	var fn1 []byte
 	fn1 = appendVarintField(fn1, 1, 1)
@@ -54,7 +59,7 @@ func TestParsePprofGzipped(t *testing.T) {
 	var sample []byte
 	sample = appendVarintField(sample, 1, 10) // leaf: db.QueryInventory
 	sample = appendVarintField(sample, 1, 11) // caller: checkout.ProcessOrder
-	sample = appendVarintField(sample, 2, 800)
+	sample = appendVarintField(sample, 2, 4096)
 	profile = appendBytesField(profile, 2, sample)
 
 	var gzBuf bytes.Buffer
@@ -62,14 +67,24 @@ func TestParsePprofGzipped(t *testing.T) {
 	_, _ = gz.Write(profile)
 	_ = gz.Close()
 
-	nodes, err := ParsePprof(&gzBuf)
+	pd, err := ParsePprofFull(&gzBuf)
 	if err != nil {
-		t.Fatalf("ParsePprof failed: %v", err)
+		t.Fatalf("ParsePprofFull failed: %v", err)
 	}
+	if len(pd.SampleTypes) != 1 || pd.SampleTypes[0].Type != "alloc_space" || pd.SampleTypes[0].Unit != "bytes" || pd.SampleTypes[0].Total != 4096 {
+		t.Fatalf("unexpected sample types: %+v", pd.SampleTypes)
+	}
+	nodes := pd.NodesByType[pd.ActiveType]
 	if len(nodes) != 2 {
 		t.Fatalf("expected 2 profile nodes, got %d: %+v", len(nodes), nodes)
 	}
-	if nodes[0].Function != "db.QueryInventory" || nodes[0].FlatPct != 100.0 || nodes[0].Line != 45 {
+	if nodes[0].Function != "db.QueryInventory" || nodes[0].FlatValue != 4096 || nodes[0].Line != 45 {
 		t.Fatalf("unexpected top node: %+v", nodes[0])
+	}
+	if len(nodes[0].Callers) != 1 || nodes[0].Callers[0].Function != "checkout.ProcessOrder" {
+		t.Fatalf("expected caller checkout.ProcessOrder, got %+v", nodes[0].Callers)
+	}
+	if len(nodes[1].Callees) != 1 || nodes[1].Callees[0].Function != "db.QueryInventory" {
+		t.Fatalf("expected callee db.QueryInventory, got %+v", nodes[1].Callees)
 	}
 }

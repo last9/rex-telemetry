@@ -10,9 +10,21 @@ import (
 	"github.com/last9/rex-telemetry/pkg/model"
 )
 
-// ParsePprof decodes a standard pprof protobuf (raw or gzipped) using stdlib only
-// and returns top functions sorted by cumulative percentage.
+// ParsePprof decodes a standard pprof protobuf (raw or gzipped) and returns nodes
+// for the default (last non-zero) sample type.
 func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
+	pd, err := ParsePprofFull(r)
+	if err != nil {
+		return nil, err
+	}
+	if len(pd.NodesByType) == 0 {
+		return nil, nil
+	}
+	return pd.NodesByType[pd.ActiveType], nil
+}
+
+// ParsePprofFull decodes all sample types, units, flat/cum totals, and caller/callee edges.
+func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 	raw, err := io.ReadAll(r)
 	if err != nil {
 		return nil, fmt.Errorf("read pprof: %w", err)
@@ -29,6 +41,10 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 		}
 	}
 
+	type rawValueType struct {
+		typeIdx int64
+		unitIdx int64
+	}
 	type rawSample struct {
 		locIDs []uint64
 		values []int64
@@ -49,13 +65,15 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 	}
 
 	var (
-		samples []rawSample
-		locs    = make(map[uint64]rawLoc)
-		funcs   = make(map[uint64]rawFunc)
-		strings []string
+		sampleTypes []rawValueType
+		samples     []rawSample
+		locs        = make(map[uint64]rawLoc)
+		funcs       = make(map[uint64]rawFunc)
+		strTable    []string
 	)
 
 	// Top-level Profile message (google/pprof/proto/profile.proto):
+	// 1: repeated ValueType sample_type (1=int64 type, 2=int64 unit)
 	// 2: repeated Sample sample
 	// 4: repeated Location location
 	// 5: repeated Function function
@@ -71,17 +89,17 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 		wireType := tag & 7
 
 		switch wireType {
-		case 0: // varint
+		case 0:
 			_, vn := binary.Uvarint(raw[pos:])
 			if vn <= 0 {
 				return nil, fmt.Errorf("invalid varint at %d", pos)
 			}
 			pos += vn
-		case 1: // 64-bit
+		case 1:
 			pos += 8
-		case 5: // 32-bit
+		case 5:
 			pos += 4
-		case 2: // length-delimited
+		case 2:
 			l, ln := binary.Uvarint(raw[pos:])
 			if ln <= 0 || pos+ln+int(l) > len(raw) {
 				return nil, fmt.Errorf("invalid length-delimited field at %d", pos)
@@ -91,7 +109,31 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 			pos += int(l)
 
 			switch fieldNum {
-			case 2: // Sample: 1=repeated uint64 location_id, 2=repeated int64 value
+			case 1: // ValueType
+				vt := rawValueType{}
+				vp := 0
+				for vp < len(sub) {
+					vtag, vn := binary.Uvarint(sub[vp:])
+					if vn <= 0 {
+						break
+					}
+					vp += vn
+					vf, vw := vtag>>3, vtag&7
+					if vw == 0 {
+						val, valn := binary.Uvarint(sub[vp:])
+						vp += valn
+						if vf == 1 {
+							vt.typeIdx = int64(val)
+						} else if vf == 2 {
+							vt.unitIdx = int64(val)
+						}
+					} else {
+						vp = skipField(sub, vp, vw)
+					}
+				}
+				sampleTypes = append(sampleTypes, vt)
+
+			case 2: // Sample
 				s := rawSample{}
 				sp := 0
 				for sp < len(sub) {
@@ -133,7 +175,7 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 				}
 				samples = append(samples, s)
 
-			case 4: // Location: 1=uint64 id, 4=repeated Line line (1=uint64 function_id, 2=int64 line)
+			case 4: // Location
 				loc := rawLoc{}
 				lp := 0
 				for lp < len(sub) {
@@ -180,7 +222,7 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 				}
 				locs[loc.id] = loc
 
-			case 5: // Function: 1=uint64 id, 2=int64 name, 4=int64 filename, 5=int64 start_line
+			case 5: // Function
 				fn := rawFunc{}
 				fp := 0
 				for fp < len(sub) {
@@ -210,7 +252,7 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 				funcs[fn.id] = fn
 
 			case 6: // string_table
-				strings = append(strings, Sanitize(string(sub)))
+				strTable = append(strTable, Sanitize(string(sub)))
 			}
 		default:
 			return nil, fmt.Errorf("unsupported pprof wire type %d", wireType)
@@ -218,86 +260,186 @@ func ParsePprof(r io.Reader) ([]model.ProfileNode, error) {
 	}
 
 	getStr := func(idx int64) string {
-		if idx >= 0 && int(idx) < len(strings) {
-			return strings[idx]
+		if idx >= 0 && int(idx) < len(strTable) {
+			return strTable[idx]
 		}
 		return ""
 	}
 
-	type agg struct {
-		fn   string
-		file string
-		line int
-		flat int64
-		cum  int64
+	numTypes := len(sampleTypes)
+	if numTypes == 0 {
+		for _, s := range samples {
+			if len(s.values) > numTypes {
+				numTypes = len(s.values)
+			}
+		}
 	}
-	byFunc := make(map[string]*agg)
-	var total int64
+	if numTypes == 0 {
+		return &model.ProfileData{}, nil
+	}
 
-	for _, s := range samples {
-		if len(s.values) == 0 || len(s.locIDs) == 0 {
-			continue
+	out := &model.ProfileData{
+		SampleTypes: make([]model.ProfileSampleType, numTypes),
+		NodesByType: make([][]model.ProfileNode, numTypes),
+	}
+
+	for tIdx := 0; tIdx < numTypes; tIdx++ {
+		stName, stUnit := fmt.Sprintf("sample_%d", tIdx), "count"
+		if tIdx < len(sampleTypes) {
+			if s := getStr(sampleTypes[tIdx].typeIdx); s != "" {
+				stName = s
+			}
+			if u := getStr(sampleTypes[tIdx].unitIdx); u != "" {
+				stUnit = u
+			}
 		}
-		val := s.values[len(s.values)-1]
-		if val <= 0 {
-			val = s.values[0]
+
+		type agg struct {
+			fn      string
+			file    string
+			line    int
+			flat    int64
+			cum     int64
+			callers map[string]int64
+			callees map[string]int64
 		}
-		total += val
-		seen := make(map[string]bool)
-		for i, locID := range s.locIDs {
-			loc, ok := locs[locID]
-			if !ok {
+		byFunc := make(map[string]*agg)
+		var total int64
+
+		for _, s := range samples {
+			if tIdx >= len(s.values) || len(s.locIDs) == 0 {
 				continue
 			}
-			for _, ln := range loc.lines {
-				fn, ok := funcs[ln.funcID]
+			val := s.values[tIdx]
+			if val <= 0 {
+				continue
+			}
+			total += val
+
+			// Build ordered stack frames from leaf (0) to root (n-1)
+			type frame struct {
+				name string
+				file string
+				line int
+			}
+			var stack []frame
+			for _, locID := range s.locIDs {
+				loc, ok := locs[locID]
 				if !ok {
 					continue
 				}
-				name := getStr(fn.nameIdx)
-				if name == "" {
-					name = fmt.Sprintf("func_%d", fn.id)
-				}
-				entry, ok := byFunc[name]
-				if !ok {
+				for _, ln := range loc.lines {
+					fn, ok := funcs[ln.funcID]
+					if !ok {
+						continue
+					}
+					name := getStr(fn.nameIdx)
+					if name == "" {
+						name = fmt.Sprintf("func_%d", fn.id)
+					}
 					row := int(ln.line)
 					if row == 0 {
 						row = int(fn.startRow)
 					}
-					entry = &agg{fn: name, file: getStr(fn.fileIdx), line: row}
-					byFunc[name] = entry
+					stack = append(stack, frame{name: name, file: getStr(fn.fileIdx), line: row})
+				}
+			}
+
+			seen := make(map[string]bool)
+			for i, fr := range stack {
+				entry, ok := byFunc[fr.name]
+				if !ok {
+					entry = &agg{
+						fn:      fr.name,
+						file:    fr.file,
+						line:    fr.line,
+						callers: make(map[string]int64),
+						callees: make(map[string]int64),
+					}
+					byFunc[fr.name] = entry
 				}
 				if i == 0 {
 					entry.flat += val
 				}
-				if !seen[name] {
+				if !seen[fr.name] {
 					entry.cum += val
-					seen[name] = true
+					seen[fr.name] = true
+				}
+				// In pprof, stack[i+1] calls stack[i]
+				if i+1 < len(stack) && stack[i+1].name != fr.name {
+					entry.callers[stack[i+1].name] += val
+				}
+				if i > 0 && stack[i-1].name != fr.name {
+					entry.callees[stack[i-1].name] += val
 				}
 			}
 		}
+
+		out.SampleTypes[tIdx] = model.ProfileSampleType{
+			Type:  stName,
+			Unit:  stUnit,
+			Total: total,
+		}
+		denom := total
+		if denom == 0 {
+			denom = 1
+		}
+
+		nodes := make([]model.ProfileNode, 0, len(byFunc))
+		for _, a := range byFunc {
+			nodes = append(nodes, model.ProfileNode{
+				Function:  a.fn,
+				File:      a.file,
+				Line:      a.line,
+				FlatValue: a.flat,
+				CumValue:  a.cum,
+				FlatPct:   float64(a.flat) * 100.0 / float64(denom),
+				CumPct:    float64(a.cum) * 100.0 / float64(denom),
+				Unit:      stUnit,
+				Callers:   topEdges(a.callers, denom, 5),
+				Callees:   topEdges(a.callees, denom, 5),
+			})
+		}
+		sort.Slice(nodes, func(i, j int) bool {
+			if nodes[i].CumValue != nodes[j].CumValue {
+				return nodes[i].CumValue > nodes[j].CumValue
+			}
+			if nodes[i].FlatValue != nodes[j].FlatValue {
+				return nodes[i].FlatValue > nodes[j].FlatValue
+			}
+			return nodes[i].Function < nodes[j].Function
+		})
+		out.NodesByType[tIdx] = nodes
+		if total > 0 {
+			out.ActiveType = tIdx
+		}
 	}
 
-	if total == 0 {
-		total = 1
+	return out, nil
+}
+
+func topEdges(m map[string]int64, total int64, limit int) []model.CallEdge {
+	if len(m) == 0 {
+		return nil
 	}
-	nodes := make([]model.ProfileNode, 0, len(byFunc))
-	for _, a := range byFunc {
-		nodes = append(nodes, model.ProfileNode{
-			Function: a.fn,
-			File:     a.file,
-			Line:     a.line,
-			FlatPct:  float64(a.flat) * 100.0 / float64(total),
-			CumPct:   float64(a.cum) * 100.0 / float64(total),
+	edges := make([]model.CallEdge, 0, len(m))
+	for fn, v := range m {
+		edges = append(edges, model.CallEdge{
+			Function: fn,
+			Value:    v,
+			Pct:      float64(v) * 100.0 / float64(total),
 		})
 	}
-	sort.Slice(nodes, func(i, j int) bool {
-		if nodes[i].CumPct != nodes[j].CumPct {
-			return nodes[i].CumPct > nodes[j].CumPct
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].Value != edges[j].Value {
+			return edges[i].Value > edges[j].Value
 		}
-		return nodes[i].FlatPct > nodes[j].FlatPct
+		return edges[i].Function < edges[j].Function
 	})
-	return nodes, nil
+	if len(edges) > limit {
+		edges = edges[:limit]
+	}
+	return edges
 }
 
 func skipField(b []byte, pos int, wireType uint64) int {

@@ -29,12 +29,15 @@ func loadFile(path string) (*rpc.BlockState, error) {
 	lower := strings.ToLower(path)
 	switch {
 	case strings.HasSuffix(lower, ".pprof") || strings.HasSuffix(lower, ".pb.gz"):
-		nodes, err := parsers.ParsePprof(f)
+		pd, err := parsers.ParsePprofFull(f)
 		if err != nil {
 			return nil, err
 		}
 		state.View = "profile"
-		state.Profile = nodes
+		state.ProfileData = pd
+		if len(pd.NodesByType) > 0 {
+			state.Profile = pd.NodesByType[pd.ActiveType]
+		}
 	case strings.HasSuffix(lower, ".jsonl") || strings.HasSuffix(lower, ".ndjson"):
 		rows, err := parsers.ParseJSONL(f)
 		if err != nil {
