@@ -1,0 +1,4 @@
+.DS_Store
+/rex-block-telemetry
+*.test
+*.out
