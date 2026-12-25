@@ -1,0 +1,4 @@
+{"ts":"2026-12-24T17:00:01Z","level":"info","service":"checkout-api","msg":"listening on :8080"}
+{"ts":"2026-12-24T17:00:04Z","level":"warn","service":"last9-ingest","msg":"high cardinality label user_id crossed 1.8M active series"}
+{"ts":"2026-12-24T17:00:05Z","level":"error","service":"checkout-api","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","msg":"pgbouncer pool exhausted waiting >4000ms (checkout/inventory.go:45)"}
+{"ts":"2026-12-24T17:00:06Z","level":"error","service":"api-gateway","trace_id":"4bf92f3577b34da6a3ce929d0e0e4736","msg":"upstream 504 on POST /v1/checkout"}
