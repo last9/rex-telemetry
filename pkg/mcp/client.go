@@ -17,9 +17,11 @@ import (
 
 // Client speaks MCP JSON-RPC 2.0 over Streamable HTTP (application/json and text/event-stream).
 type Client struct {
-	Endpoint   string
-	Token      string
-	HTTPClient *http.Client
+	Endpoint         string
+	Token            string
+	RefreshToken     string
+	TokenExchangeURL string
+	HTTPClient       *http.Client
 
 	mu          sync.Mutex
 	sessionID   string
@@ -27,16 +29,24 @@ type Client struct {
 	nextID      atomic.Int64
 }
 
-// NewFromEnv builds an MCP Client from LAST9_MCP_URL and optional LAST9_MCP_TOKEN.
+const defaultTokenExchangeURL = "https://app.last9.io/api/v4/oauth/access_token"
+
+// NewFromEnv builds an MCP Client from LAST9_ORG (or LAST9_MCP_URL) and LAST9_REFRESH_TOKEN.
 func NewFromEnv() (*Client, error) {
-	url := strings.TrimSpace(os.Getenv("LAST9_MCP_URL"))
-	if url == "" {
-		return nil, fmt.Errorf("set LAST9_MCP_URL (and LAST9_MCP_TOKEN if required) to connect to Last9 MCP")
+	endpoint := strings.TrimSpace(os.Getenv("LAST9_MCP_URL"))
+	if endpoint == "" {
+		if org := strings.TrimSpace(os.Getenv("LAST9_ORG")); org != "" {
+			endpoint = fmt.Sprintf("https://app.last9.io/api/v4/organizations/%s/mcp", org)
+		}
+	}
+	if endpoint == "" {
+		return nil, fmt.Errorf("set LAST9_ORG (or LAST9_MCP_URL) and LAST9_REFRESH_TOKEN to connect to Last9 MCP")
 	}
 	return &Client{
-		Endpoint:   url,
-		Token:      strings.TrimSpace(os.Getenv("LAST9_MCP_TOKEN")),
-		HTTPClient: &http.Client{Timeout: 30 * time.Second},
+		Endpoint:         endpoint,
+		RefreshToken:     strings.TrimSpace(os.Getenv("LAST9_REFRESH_TOKEN")),
+		TokenExchangeURL: defaultTokenExchangeURL,
+		HTTPClient:       &http.Client{Timeout: 30 * time.Second},
 	}, nil
 }
 
@@ -59,7 +69,7 @@ type rpcResponse struct {
 	Error   *rpcError       `json:"error,omitempty"`
 }
 
-// Initialize performs the MCP initialize handshake once per client.
+// Initialize performs token exchange (if RefreshToken is set) and the MCP initialize handshake once.
 func (c *Client) Initialize(ctx context.Context) error {
 	c.mu.Lock()
 	if c.initialized {
@@ -67,6 +77,12 @@ func (c *Client) Initialize(ctx context.Context) error {
 		return nil
 	}
 	c.mu.Unlock()
+
+	if c.Token == "" && c.RefreshToken != "" {
+		if err := c.exchangeRefreshToken(ctx); err != nil {
+			return err
+		}
+	}
 
 	params := map[string]any{
 		"protocolVersion": "2025-03-26",
@@ -85,6 +101,38 @@ func (c *Client) Initialize(ctx context.Context) error {
 
 	c.mu.Lock()
 	c.initialized = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) exchangeRefreshToken(ctx context.Context) error {
+	exchangeURL := c.TokenExchangeURL
+	if exchangeURL == "" {
+		exchangeURL = defaultTokenExchangeURL
+	}
+	body, _ := json.Marshal(map[string]string{"refresh_token": c.RefreshToken})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, exchangeURL, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("exchange refresh token: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return fmt.Errorf("refresh token exchange HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&tok); err != nil || tok.AccessToken == "" {
+		return fmt.Errorf("decode access_token from refresh token exchange")
+	}
+	c.mu.Lock()
+	c.Token = tok.AccessToken
 	c.mu.Unlock()
 	return nil
 }

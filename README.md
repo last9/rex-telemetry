@@ -64,12 +64,13 @@ While `make view` is running, query the live highlighted span, log row, or pprof
 
 ### Live Last9 MCP Mode
 
-`rex-telemetry` speaks MCP JSON-RPC 2.0 over Streamable HTTP (JSON and SSE) so you can inspect live Last9 production traces and continuous profiles in the same interactive viewer:
+`rex-telemetry` speaks MCP JSON-RPC 2.0 over Streamable HTTP (JSON and SSE) so you can inspect live Last9 production traces and continuous profiles in the same interactive viewer. It exchanges `LAST9_REFRESH_TOKEN` at `https://app.last9.io/api/v4/oauth/access_token` automatically:
 
 ```bash
 make build
-export LAST9_MCP_URL="https://<your-last9-mcp-endpoint>"
-export LAST9_MCP_TOKEN="<your-token>"
+export LAST9_ORG="<your-org-slug>"
+export LAST9_REFRESH_TOKEN="<your-last9-refresh-token>"
+# Optional: set LAST9_MCP_URL explicitly to override https://app.last9.io/api/v4/organizations/<org>/mcp
 
 # 1. Verify connectivity and list active environments / firing alerts
 ./rex-block-telemetry mcp overview

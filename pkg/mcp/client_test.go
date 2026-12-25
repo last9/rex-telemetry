@@ -55,7 +55,23 @@ func TestMCPTopFunctionsAndTraceWaterfall(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &Client{Endpoint: srv.URL, Token: "test-mcp-token", HTTPClient: srv.Client()}
+	tokSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body["refresh_token"] != "my-refresh-token" {
+			t.Fatalf("unexpected refresh_token: %q", body["refresh_token"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"access_token": "test-mcp-token"})
+	}))
+	defer tokSrv.Close()
+
+	c := &Client{
+		Endpoint:         srv.URL,
+		RefreshToken:     "my-refresh-token",
+		TokenExchangeURL: tokSrv.URL,
+		HTTPClient:       srv.Client(),
+	}
 
 	pd, err := c.TopFunctions(context.Background(), "checkout-api", "cpu", 60)
 	if err != nil {
