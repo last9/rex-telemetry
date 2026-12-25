@@ -62,25 +62,24 @@ While `make view` is running, query the live highlighted span, log row, or pprof
 ./rex-block-telemetry context
 ```
 
-### Live Last9 MCP Mode
+### Live Last9 MCP Explorer (File-Browser Style)
 
-`rex-telemetry` speaks MCP JSON-RPC 2.0 over Streamable HTTP (JSON and SSE) so you can inspect live Last9 production traces and continuous profiles in the same interactive viewer. It exchanges `LAST9_REFRESH_TOKEN` at `https://app.last9.io/api/v4/oauth/access_token` automatically:
+Browse live Last9 **Services**, **Exceptions**, **Traces**, and **Span Waterfalls** without pasting IDs. Put `LAST9_ORG` (or `LAST9_MCP_URL`) and `LAST9_REFRESH_TOKEN` in `.env` (gitignored) or export them:
 
 ```bash
-make build
-export LAST9_ORG="<your-org-slug>"
-export LAST9_REFRESH_TOKEN="<your-last9-refresh-token>"
-# Optional: set LAST9_MCP_URL explicitly to override https://app.last9.io/api/v4/organizations/<org>/mcp
-
-# 1. Verify connectivity and list active environments / firing alerts
-./rex-block-telemetry mcp overview
-
-# 2. Open an interactive waterfall for a live trace (j/k, i inspector, q quit)
-./rex-block-telemetry mcp trace <32-char-trace-id>
-
-# 3. Open an interactive continuous profile for a service (cpu | alloc | wall)
-./rex-block-telemetry mcp profile <service-name> cpu
+make explore
+# or directly:
+./rex-block-telemetry explore
 ```
+
+Navigation inside the explorer matches Rex's file browser:
+- `1` / `2`: switch between **Services** and **Exceptions**
+- `j` / `k` (or arrows): move selection
+- `Enter` (or `l`): drill in (`Services` -> `Traces` -> `Span Waterfall`, or `Exceptions` -> `Service Traces` -> `Span Waterfall`)
+- `Backspace` / `h` / `Esc`: go back up one level
+- `/` to filter, `c` to clear, `r` to refresh from Last9 MCP, `i` to toggle inspector, `q` to quit
+
+Direct one-shot MCP commands are also available (`./rex-block-telemetry mcp overview`, `mcp trace <trace_id>`, `mcp profile <service> cpu`).
 
 While a live MCP trace or profile is open, any coding agent in an adjacent Rex pane can query whatever span or function you currently have highlighted:
 

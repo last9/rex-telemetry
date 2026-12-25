@@ -128,9 +128,32 @@ function M.inspect_mcp_profile(opts)
   }
 end
 
+function M.open_explorer(opts)
+  local repo_dir, bin = resolve_paths(opts)
+  rex.session.new_split{
+    direction = "horizontal",
+    side = "after",
+    ratio = 0.55,
+    focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      options = {
+        cwd = repo_dir,
+        command = { bin, "explore" },
+      },
+    },
+  }
+end
+
 function M.setup(opts)
   opts = opts or {}
   local key = opts.key or "alt+cmd+t"
+
+  rex.action{
+    name = "telemetry_explore",
+    title = "Telemetry: Explore Last9 (Services · Exceptions · Traces)",
+    run = function() M.open_explorer(opts) end,
+  }
 
   rex.action{
     name = "telemetry_open_selected",

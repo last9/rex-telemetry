@@ -1,0 +1,568 @@
+package ui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/last9/rex-telemetry/pkg/mcp"
+	"github.com/last9/rex-telemetry/pkg/model"
+	"github.com/last9/rex-telemetry/pkg/rpc"
+)
+
+type explorerLevel int
+
+const (
+	levelServices explorerLevel = iota
+	levelExceptions
+	levelTraceList
+	levelWaterfall
+)
+
+// RunExplorer launches a file-browser-style drill-down explorer over Last9 MCP:
+//   [1] Services / [2] Exceptions  --Enter-->  Service Traces  --Enter-->  Trace Waterfall
+//   Backspace / h navigates back up. Every level updates BlockState for live agent RPC.
+func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
+	raw := exec.Command("stty", "-icanon", "-echo", "min", "1")
+	raw.Stdin = os.Stdin
+	if err := raw.Run(); err != nil {
+		return fmt.Errorf("stty raw: %w", err)
+	}
+	defer func() {
+		restore := exec.Command("stty", "icanon", "echo")
+		restore.Stdin = os.Stdin
+		_ = restore.Run()
+		fmt.Print("\x1b[?25h\x1b[?1049l")
+	}()
+
+	fmt.Print("\x1b[?1049h\x1b[?25l")
+
+	var (
+		level         = levelServices
+		prevTop       = levelServices
+		services      []model.ServiceRow
+		exceptions    []model.ExceptionRow
+		traceList     []model.Trace
+		activeTrace   *model.Trace
+		activeService string
+		cursor        = 0
+		spanCursor    = 0
+		query         = ""
+		filterMode    = false
+		showInspector = true
+		statusMsg     = "Loading services from Last9 MCP..."
+	)
+
+	syncRPC := func() {
+		switch level {
+		case levelServices:
+			filtered := filterServices(services, query)
+			state.View = "services"
+			state.Source = "last9-mcp://services"
+			state.Query = query
+			state.Services = filtered
+			state.SelectedIdx = clampIdx(cursor, len(filtered))
+		case levelExceptions:
+			filtered := filterExceptions(exceptions, query)
+			state.View = "exceptions"
+			state.Source = "last9-mcp://exceptions"
+			state.Query = query
+			state.Exceptions = filtered
+			state.SelectedIdx = clampIdx(cursor, len(filtered))
+		case levelTraceList:
+			filtered := filterTraces(traceList, query)
+			state.View = "traces"
+			state.Source = "last9-mcp://traces/" + activeService
+			state.Service = activeService
+			state.Query = query
+			state.Traces = filtered
+			state.SelectedIdx = clampIdx(cursor, len(filtered))
+			state.SelectedSpan = -1
+		case levelWaterfall:
+			state.View = "traces"
+			if activeTrace != nil {
+				state.Source = "last9-mcp://trace/" + activeTrace.TraceID
+				state.Service = activeTrace.Service
+				state.Traces = []model.Trace{*activeTrace}
+				state.SelectedIdx = 0
+				state.SelectedSpan = clampIdx(spanCursor, len(activeTrace.Spans))
+			}
+		}
+	}
+
+	draw := func() {
+		syncRPC()
+		renderExplorer(level, services, exceptions, traceList, activeTrace, activeService, cursor, spanCursor, query, filterMode, showInspector, statusMsg, state)
+	}
+
+	loadServices := func() {
+		statusMsg = "Fetching services from Last9 MCP..."
+		draw()
+		rows, err := client.ServiceSummary(context.Background(), 60, 30)
+		if err != nil {
+			statusMsg = "Error: " + err.Error()
+			return
+		}
+		services = rows
+		cursor = 0
+		statusMsg = fmt.Sprintf("Loaded %d services (last 60m)", len(rows))
+	}
+
+	loadExceptions := func() {
+		statusMsg = "Fetching exceptions from Last9 MCP..."
+		draw()
+		rows, err := client.Exceptions(context.Background(), 60, 30)
+		if err != nil {
+			statusMsg = "Error: " + err.Error()
+			return
+		}
+		exceptions = rows
+		cursor = 0
+		statusMsg = fmt.Sprintf("Loaded %d exceptions (last 60m)", len(rows))
+	}
+
+	loadTraces := func(svc string) {
+		activeService = svc
+		statusMsg = fmt.Sprintf("Fetching traces for %s...", svc)
+		draw()
+		rows, err := client.ServiceTraces(context.Background(), svc, 60, 20)
+		if err != nil {
+			statusMsg = "Error: " + err.Error()
+			return
+		}
+		traceList = rows
+		level = levelTraceList
+		cursor = 0
+		query = ""
+		statusMsg = fmt.Sprintf("Loaded %d traces for %s", len(rows), svc)
+	}
+
+	loadWaterfall := func(traceID string) {
+		statusMsg = fmt.Sprintf("Fetching waterfall for %s...", truncRight(traceID, 12))
+		draw()
+		tr, err := client.TraceWaterfall(context.Background(), traceID)
+		if err != nil {
+			statusMsg = "Error: " + err.Error()
+			return
+		}
+		activeTrace = tr
+		level = levelWaterfall
+		spanCursor = 0
+		statusMsg = fmt.Sprintf("Loaded %d spans (%s)", len(tr.Spans), formatDurationMS(tr.DurationMS))
+	}
+
+	loadServices()
+
+	buf := make([]byte, 8)
+	for {
+		draw()
+		n, err := os.Stdin.Read(buf)
+		if err != nil || n == 0 {
+			return nil
+		}
+		b := buf[:n]
+
+		if filterMode {
+			switch {
+			case b[0] == 27: // Esc
+				filterMode = false
+			case b[0] == '\r' || b[0] == '\n':
+				filterMode = false
+			case b[0] == 127 || b[0] == 8:
+				if len(query) > 0 {
+					query = query[:len(query)-1]
+					cursor = 0
+				}
+			case b[0] >= 32 && b[0] < 127:
+				query += string(b[0])
+				cursor = 0
+			}
+			continue
+		}
+
+		switch {
+		case b[0] == 'q' || b[0] == 3:
+			return nil
+		case b[0] == '1':
+			level = levelServices
+			prevTop = levelServices
+			query = ""
+			cursor = 0
+			if len(services) == 0 {
+				loadServices()
+			}
+		case b[0] == '2':
+			level = levelExceptions
+			prevTop = levelExceptions
+			query = ""
+			cursor = 0
+			if len(exceptions) == 0 {
+				loadExceptions()
+			}
+		case b[0] == 'j' || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'B'):
+			if level == levelWaterfall {
+				if activeTrace != nil {
+					spanCursor = clampIdx(spanCursor+1, len(activeTrace.Spans))
+				}
+			} else {
+				cursor = clampIdx(cursor+1, currentCount(level, services, exceptions, traceList, query))
+			}
+		case b[0] == 'k' || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'A'):
+			if level == levelWaterfall {
+				if activeTrace != nil {
+					spanCursor = clampIdx(spanCursor-1, len(activeTrace.Spans))
+				}
+			} else {
+				cursor = clampIdx(cursor-1, currentCount(level, services, exceptions, traceList, query))
+			}
+		case b[0] == 'g':
+			if level == levelWaterfall {
+				spanCursor = 0
+			} else {
+				cursor = 0
+			}
+		case b[0] == 'G':
+			if level == levelWaterfall && activeTrace != nil {
+				spanCursor = max(0, len(activeTrace.Spans)-1)
+			} else {
+				cursor = max(0, currentCount(level, services, exceptions, traceList, query)-1)
+			}
+		case b[0] == '\r' || b[0] == '\n' || b[0] == 'l' || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'C'):
+			switch level {
+			case levelServices:
+				f := filterServices(services, query)
+				if cursor >= 0 && cursor < len(f) {
+					prevTop = levelServices
+					loadTraces(f[cursor].Service)
+				}
+			case levelExceptions:
+				f := filterExceptions(exceptions, query)
+				if cursor >= 0 && cursor < len(f) {
+					prevTop = levelExceptions
+					loadTraces(f[cursor].ServiceName)
+				}
+			case levelTraceList:
+				f := filterTraces(traceList, query)
+				if cursor >= 0 && cursor < len(f) {
+					loadWaterfall(f[cursor].TraceID)
+				}
+			}
+		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || b[0] == 27 || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
+			switch level {
+			case levelWaterfall:
+				level = levelTraceList
+				statusMsg = fmt.Sprintf("%s (%d traces)", activeService, len(traceList))
+			case levelTraceList:
+				level = prevTop
+				query = ""
+				cursor = 0
+			}
+		case b[0] == '/':
+			filterMode = true
+		case b[0] == 'c':
+			query = ""
+			cursor = 0
+		case b[0] == 'r':
+			switch level {
+			case levelServices:
+				loadServices()
+			case levelExceptions:
+				loadExceptions()
+			case levelTraceList:
+				loadTraces(activeService)
+			case levelWaterfall:
+				if activeTrace != nil {
+					loadWaterfall(activeTrace.TraceID)
+				}
+			}
+		case b[0] == 'i':
+			showInspector = !showInspector
+		}
+	}
+}
+
+func renderExplorer(
+	level explorerLevel,
+	services []model.ServiceRow,
+	exceptions []model.ExceptionRow,
+	traceList []model.Trace,
+	activeTrace *model.Trace,
+	activeService string,
+	cursor, spanCursor int,
+	query string,
+	filterMode, showInspector bool,
+	statusMsg string,
+	state *rpc.BlockState,
+) {
+	cols, rows := termSize()
+	sep := gray + strings.Repeat("─", cols) + reset
+	var lines []string
+
+	// Top tabs + breadcrumb
+	tab1 := dim + "[1] Services" + reset
+	tab2 := dim + "[2] Exceptions" + reset
+	if level == levelServices {
+		tab1 = bold + cyan + "[1] Services" + reset
+	} else if level == levelExceptions {
+		tab2 = bold + cyan + "[2] Exceptions" + reset
+	}
+	crumb := ""
+	if level == levelTraceList {
+		crumb = fmt.Sprintf("  %s› %s › Traces%s", yellow, activeService, reset)
+	} else if level == levelWaterfall && activeTrace != nil {
+		crumb = fmt.Sprintf("  %s› %s › %s%s", yellow, activeService, truncRight(activeTrace.TraceID, 12), reset)
+	}
+	header := fmt.Sprintf("%s%sLAST9 EXPLORER%s  %s  %s%s", bold, white, reset, tab1, tab2, crumb)
+	if query != "" {
+		header += fmt.Sprintf("  %s/%s/%s", yellow, query, reset)
+	}
+	lines = append(lines, header, sep)
+
+	inspectorBudget := 0
+	if showInspector {
+		inspectorBudget = 9
+		if rows < 24 {
+			inspectorBudget = 6
+		}
+	}
+	listRows := max(4, rows-len(lines)-inspectorBudget-3)
+
+	switch level {
+	case levelServices:
+		f := filterServices(services, query)
+		svcW := max(14, cols-50)
+		lines = append(lines, fmt.Sprintf("%s  %-*s %-12s %8s %8s %6s %6s%s",
+			dim, svcW, "SERVICE", "ENV", "RPM", "REQS", "4XX", "5XX", reset))
+		listRows--
+		start := windowStart(cursor, len(f), listRows)
+		for i := start; i < len(f) && i < start+listRows; i++ {
+			r := f[i]
+			prefix, bg := "  ", ""
+			if i == cursor {
+				prefix, bg = "▸ ", bgSel
+			}
+			c5 := gray
+			if r.HTTP5xxCount > 0 {
+				c5 = red
+			}
+			c4 := gray
+			if r.HTTP4xxCount > 0 {
+				c4 = yellow
+			}
+			lines = append(lines, fmt.Sprintf("%s%s%s%-*s%s %s%-12s%s %s%8.1f%s %8d %s%6d%s %s%6d%s",
+				bg, prefix, white, svcW, truncRight(r.Service, svcW), reset,
+				cyan, truncRight(r.Env, 12), reset,
+				white, r.ThroughputRPM, reset, r.RequestCount,
+				c4, r.HTTP4xxCount, reset, c5, r.HTTP5xxCount, reset))
+		}
+
+	case levelExceptions:
+		f := filterExceptions(exceptions, query)
+		typeW := max(16, (cols-36)/2)
+		spanW := max(14, cols-36-typeW)
+		lines = append(lines, fmt.Sprintf("%s  %6s %-10s %-16s %-*s %s%s",
+			dim, "COUNT", "ENV", "SERVICE", typeW, "EXCEPTION", "SPAN", reset))
+		listRows--
+		start := windowStart(cursor, len(f), listRows)
+		for i := start; i < len(f) && i < start+listRows; i++ {
+			r := f[i]
+			prefix, bg := "  ", ""
+			if i == cursor {
+				prefix, bg = "▸ ", bgSel
+			}
+			lines = append(lines, fmt.Sprintf("%s%s%s%6d%s %s%-10s%s %s%-16s%s %s%-*s%s %s%s%s",
+				bg, prefix, red, r.Count, reset,
+				cyan, truncRight(r.Env, 10), reset,
+				white, truncRight(r.ServiceName, 16), reset,
+				yellow, typeW, truncRight(r.ExceptionType, typeW), reset,
+				gray, truncRight(r.SpanName, spanW), reset))
+		}
+
+	case levelTraceList:
+		f := filterTraces(traceList, query)
+		opW := max(18, cols-34)
+		lines = append(lines, fmt.Sprintf("%s  %9s %-6s %-*s %s%s",
+			dim, "DURATION", "STATUS", opW, "OPERATION", "TRACE ID", reset))
+		listRows--
+		start := windowStart(cursor, len(f), listRows)
+		for i := start; i < len(f) && i < start+listRows; i++ {
+			tr := f[i]
+			prefix, bg := "  ", ""
+			if i == cursor {
+				prefix, bg = "▸ ", bgSel
+			}
+			scol, stxt := green, "OK"
+			if tr.HasError {
+				scol, stxt = red, "ERROR"
+			}
+			lines = append(lines, fmt.Sprintf("%s%s%s%9s%s %s%-6s%s %s%-*s%s %s%s%s",
+				bg, prefix, yellow, formatDurationMS(tr.DurationMS), reset,
+				scol, stxt, reset,
+				white, opW, truncRight(tr.RootSpan, opW), reset,
+				gray, truncRight(tr.TraceID, 14), reset))
+		}
+
+	case levelWaterfall:
+		if activeTrace != nil {
+			maxDur := activeTrace.DurationMS
+			if maxDur <= 0 {
+				maxDur = 1
+			}
+			barW := min(22, max(10, cols/4))
+			nameW := max(16, cols-barW-28)
+			lines = append(lines, fmt.Sprintf("%s  %-*s %-*s %9s %s%s",
+				dim, nameW, "SPAN", barW, "TIMING", "DURATION", "SERVICE", reset))
+			listRows--
+			start := windowStart(spanCursor, len(activeTrace.Spans), listRows)
+			for i := start; i < len(activeTrace.Spans) && i < start+listRows; i++ {
+				sp := activeTrace.Spans[i]
+				barLen := max(1, int((sp.DurationMS/maxDur)*float64(barW)))
+				col := cyan
+				if sp.Status == "ERROR" {
+					col = red
+				}
+				bar := col + strings.Repeat("█", barLen) + gray + strings.Repeat("░", barW-barLen) + reset
+				prefix, bg := "  ", ""
+				if i == spanCursor {
+					prefix, bg = "▸ ", bgSel
+				}
+				lines = append(lines, fmt.Sprintf("%s%s%s%-*s%s %s %s%9s%s %s%s%s",
+					bg, prefix, white, nameW, truncRight(sp.Name, nameW), reset,
+					bar, col, formatDurationMS(sp.DurationMS), reset,
+					gray, truncRight(sp.Service, 14), reset))
+			}
+		}
+	}
+
+	if showInspector {
+		lines = append(lines, sep)
+		lines = append(lines, fmt.Sprintf("%s%sINSPECTOR%s  %s(%s)%s", bold, white, reset, dim, truncRight(statusMsg, max(20, cols-20)), reset))
+		raw, _ := json.MarshalIndent(state.Selection(), "  ", "  ")
+		jlines := strings.Split(string(raw), "\n")
+		limit := max(2, inspectorBudget-3)
+		if len(jlines) > limit {
+			jlines = append(jlines[:limit-1], "  …")
+		}
+		for _, jl := range jlines {
+			lines = append(lines, dim+truncRight(jl, cols)+reset)
+		}
+	}
+
+	for len(lines) < rows-1 {
+		lines = append(lines, "")
+	}
+	if len(lines) > rows-1 {
+		lines = lines[:rows-1]
+	}
+
+	var footer string
+	if filterMode {
+		footer = fmt.Sprintf("%s/%s%s%s  %s(Enter apply · Esc done)%s", yellow, white, query, reset, dim, reset)
+	} else {
+		footer = fmt.Sprintf("%sEnter open · Backspace/h back · 1/2 Services/Exceptions · j/k move · / filter · r refresh · i inspector · q quit%s", gray, reset)
+	}
+	lines = append(lines, truncRight(footer, cols))
+
+	var out strings.Builder
+	out.WriteString("\x1b[H")
+	for i, l := range lines {
+		out.WriteString(l)
+		out.WriteString("\x1b[K")
+		if i < len(lines)-1 {
+			out.WriteByte('\n')
+		}
+	}
+	out.WriteString("\x1b[J")
+	fmt.Print(out.String())
+}
+
+func formatDurationMS(ms float64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.2fs", ms/1000.0)
+	}
+	return fmt.Sprintf("%.1fms", ms)
+}
+
+func windowStart(cursor, total, visible int) int {
+	if total <= visible {
+		return 0
+	}
+	start := max(0, cursor-visible/2)
+	if start+visible > total {
+		start = max(0, total-visible)
+	}
+	return start
+}
+
+func clampIdx(v, n int) int {
+	if n <= 0 {
+		return 0
+	}
+	if v < 0 {
+		return 0
+	}
+	if v >= n {
+		return n - 1
+	}
+	return v
+}
+
+func currentCount(level explorerLevel, s []model.ServiceRow, e []model.ExceptionRow, t []model.Trace, q string) int {
+	switch level {
+	case levelServices:
+		return len(filterServices(s, q))
+	case levelExceptions:
+		return len(filterExceptions(e, q))
+	case levelTraceList:
+		return len(filterTraces(t, q))
+	default:
+		return 0
+	}
+}
+
+func filterServices(in []model.ServiceRow, q string) []model.ServiceRow {
+	if q == "" {
+		return in
+	}
+	lq := strings.ToLower(q)
+	var out []model.ServiceRow
+	for _, r := range in {
+		if strings.Contains(strings.ToLower(r.Service), lq) || strings.Contains(strings.ToLower(r.Env), lq) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func filterExceptions(in []model.ExceptionRow, q string) []model.ExceptionRow {
+	if q == "" {
+		return in
+	}
+	lq := strings.ToLower(q)
+	var out []model.ExceptionRow
+	for _, r := range in {
+		if strings.Contains(strings.ToLower(r.ServiceName), lq) ||
+			strings.Contains(strings.ToLower(r.ExceptionType), lq) ||
+			strings.Contains(strings.ToLower(r.SpanName), lq) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func filterTraces(in []model.Trace, q string) []model.Trace {
+	if q == "" {
+		return in
+	}
+	lq := strings.ToLower(q)
+	var out []model.Trace
+	for _, tr := range in {
+		if strings.Contains(strings.ToLower(tr.RootSpan), lq) || strings.Contains(strings.ToLower(tr.TraceID), lq) {
+			out = append(out, tr)
+		}
+	}
+	return out
+}

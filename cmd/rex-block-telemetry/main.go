@@ -72,6 +72,7 @@ func runInteractiveWithRPC(state *rpc.BlockState) {
 func usage() {
 	bin := filepath.Base(os.Args[0])
 	fmt.Fprintf(os.Stderr, `Usage:
+  %s explore                                              # interactive Last9 MCP browser (Services -> Traces -> Waterfall)
   %s inspect <file.otlp.json | file.jsonl | file.pprof>
   %s view    <file.otlp.json | file.jsonl | file.pprof>
   %s mcp overview
@@ -80,7 +81,7 @@ func usage() {
   %s selected
   %s context
   %s promql  <promql-expression>
-`, bin, bin, bin, bin, bin, bin, bin, bin)
+`, bin, bin, bin, bin, bin, bin, bin, bin, bin)
 }
 
 func loadDotEnv(path string) {
@@ -116,6 +117,25 @@ func main() {
 	}
 
 	switch os.Args[1] {
+	case "explore":
+		client, err := mcp.NewFromEnv()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		state := &rpc.BlockState{
+			Flavor: "io.last9.telemetry.explorer",
+			View:   "services",
+			Source: "last9-mcp://services",
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() { _ = rpc.ServeSocket(ctx, rpc.DefaultSocketPath, state) }()
+		if err := ui.RunExplorer(client, state); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+
 	case "inspect":
 		if len(os.Args) < 3 {
 			usage()

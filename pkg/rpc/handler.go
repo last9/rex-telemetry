@@ -23,6 +23,8 @@ type BlockState struct {
 	Logs         []model.LogRow
 	Profile      []model.ProfileNode
 	ProfileData  *model.ProfileData
+	Services     []model.ServiceRow
+	Exceptions   []model.ExceptionRow
 	SelectedIdx  int
 	SelectedSpan int
 }
@@ -155,6 +157,26 @@ func (s *BlockState) Selection() model.Selection {
 			Source:      s.Source,
 			ProfileNode: &node,
 		}
+	case "services":
+		if s.SelectedIdx < 0 || s.SelectedIdx >= len(s.Services) {
+			return model.Selection{Kind: "none", Source: s.Source}
+		}
+		svc := s.Services[s.SelectedIdx]
+		return model.Selection{
+			Kind:    "service",
+			Source:  s.Source,
+			Service: &svc,
+		}
+	case "exceptions":
+		if s.SelectedIdx < 0 || s.SelectedIdx >= len(s.Exceptions) {
+			return model.Selection{Kind: "none", Source: s.Source}
+		}
+		ex := s.Exceptions[s.SelectedIdx]
+		return model.Selection{
+			Kind:      "exception",
+			Source:    s.Source,
+			Exception: &ex,
+		}
 	default:
 		return model.Selection{Kind: "none", Source: s.Source}
 	}
@@ -188,6 +210,10 @@ func (s *BlockState) Context() model.Context {
 			st := s.ProfileData.SampleTypes[s.ProfileData.ActiveType]
 			sampleType = st.Type + "/" + st.Unit
 		}
+	case "services":
+		count = len(s.Services)
+	case "exceptions":
+		count = len(s.Exceptions)
 	}
 	return model.Context{
 		Flavor:     s.Flavor,

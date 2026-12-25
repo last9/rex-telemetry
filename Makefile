@@ -1,7 +1,7 @@
 BINARY := rex-block-telemetry
 FILE   ?= testdata/sample.otlp.json
 
-.PHONY: build test run view clean
+.PHONY: build test run view explore clean
 
 build:
 	go build -o $(BINARY) ./cmd/rex-block-telemetry
@@ -14,6 +14,9 @@ run: build
 
 view: build
 	./$(BINARY) view $(FILE)
+
+explore: build
+	./$(BINARY) explore
 
 clean:
 	rm -f $(BINARY)

@@ -69,14 +69,40 @@ type ProfileData struct {
 	NodesByType [][]ProfileNode     `json:"nodes_by_type"`
 }
 
+// ServiceRow represents one service entry from Last9 get_service_summary.
+type ServiceRow struct {
+	Service        string  `json:"service"`
+	Env            string  `json:"env"`
+	RequestCount   int64   `json:"request_count"`
+	ThroughputRPM  float64 `json:"throughput_rpm"`
+	HTTP4xxCount   int64   `json:"http_4xx_count"`
+	HTTP5xxCount   int64   `json:"http_5xx_count"`
+	GRPCErrorCount int64   `json:"grpc_error_count"`
+	URL            string  `json:"url,omitempty"`
+}
+
+// ExceptionRow represents one aggregated exception from Last9 get_exceptions.
+type ExceptionRow struct {
+	Count         int64  `json:"count"`
+	Env           string `json:"deployment_environment"`
+	ExceptionType string `json:"exception_type"`
+	Fingerprint   string `json:"fingerprint"`
+	ServiceName   string `json:"service_name"`
+	SpanName      string `json:"span_name"`
+	LastSeen      string `json:"last_seen,omitempty"`
+	URL           string `json:"url,omitempty"`
+}
+
 // Selection is returned by io.last9.telemetry.selection.
 type Selection struct {
-	Kind        string       `json:"kind"` // span | trace | log | profile_node | none
-	Source      string       `json:"source,omitempty"`
-	TraceID     string       `json:"trace_id,omitempty"`
-	Span        *Span        `json:"span,omitempty"`
-	Log         *LogRow      `json:"log,omitempty"`
-	ProfileNode *ProfileNode `json:"profile_node,omitempty"`
+	Kind        string        `json:"kind"` // span | trace | log | profile_node | service | exception | none
+	Source      string        `json:"source,omitempty"`
+	TraceID     string        `json:"trace_id,omitempty"`
+	Span        *Span         `json:"span,omitempty"`
+	Log         *LogRow       `json:"log,omitempty"`
+	ProfileNode *ProfileNode  `json:"profile_node,omitempty"`
+	Service     *ServiceRow   `json:"service,omitempty"`
+	Exception   *ExceptionRow `json:"exception,omitempty"`
 }
 
 // Context is returned by io.last9.telemetry.context.
