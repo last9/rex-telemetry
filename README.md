@@ -79,7 +79,7 @@ Navigation inside the explorer matches Rex's file browser:
 - `Backspace` / `h` / `Esc`: go back up one level
 - `/` to filter, `c` to clear, `r` to refresh from Last9 MCP, `i` to toggle inspector, `q` to quit
 
-Direct one-shot MCP commands are also available (`./rex-block-telemetry mcp overview`, `mcp trace <trace_id>`, `mcp profile <service> cpu`).
+Direct one-shot MCP commands are also available (`./rex-block-telemetry mcp status [--json]`, `mcp trace <trace_id>`, `mcp profile <service> cpu`).
 
 While a live MCP trace or profile is open, any coding agent in an adjacent Rex pane can query whatever span or function you currently have highlighted:
 

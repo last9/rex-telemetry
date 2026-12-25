@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/last9/rex-telemetry/pkg/last9"
 	"github.com/last9/rex-telemetry/pkg/mcp"
@@ -75,13 +76,66 @@ func usage() {
   %s explore                                              # interactive Last9 MCP browser (Services -> Traces -> Waterfall)
   %s inspect <file.otlp.json | file.jsonl | file.pprof>
   %s view    <file.otlp.json | file.jsonl | file.pprof>
-  %s mcp overview
+  %s mcp status [--json]                                  # check Last9 MCP connection & workspace health
   %s mcp profile <service> [cpu|alloc|wall]
   %s mcp trace   <trace_id>
   %s selected
   %s context
   %s promql  <promql-expression>
 `, bin, bin, bin, bin, bin, bin, bin, bin, bin)
+}
+
+func printMCPStatus(endpoint string, latency time.Duration, raw string) {
+	const (
+		reset  = "\x1b[0m"
+		bold   = "\x1b[1m"
+		dim    = "\x1b[2m"
+		green  = "\x1b[38;5;78m"
+		yellow = "\x1b[38;5;221m"
+		red    = "\x1b[38;5;203m"
+		cyan   = "\x1b[38;5;81m"
+		gray   = "\x1b[38;5;244m"
+	)
+
+	var ov struct {
+		Environments []string `json:"environments"`
+		Telemetry    struct {
+			Logs    bool `json:"logs"`
+			Traces  bool `json:"traces"`
+			Metrics bool `json:"metrics"`
+		} `json:"telemetry"`
+		ServiceCount     int `json:"service_count"`
+		AlertGroupCount  int `json:"alert_group_count"`
+		FiringAlertCount int `json:"firing_alert_count"`
+	}
+	_ = json.Unmarshal([]byte(raw), &ov)
+
+	sig := func(name string, ok bool) string {
+		if ok {
+			return green + name + " ✓" + reset
+		}
+		return gray + name + " –" + reset
+	}
+	fireCol := green
+	if ov.FiringAlertCount > 0 {
+		fireCol = yellow
+	}
+	if ov.FiringAlertCount >= 5 {
+		fireCol = red
+	}
+
+	fmt.Printf("%s%s● Last9 MCP Connected%s  %s(%s)%s\n", bold, green, reset, dim, latency, reset)
+	fmt.Printf("  %sEndpoint%s      %s\n", gray, reset, endpoint)
+	if len(ov.Environments) > 0 {
+		fmt.Printf("  %sEnvironments%s  %s%s%s\n", gray, reset, cyan, strings.Join(ov.Environments, ", "), reset)
+	}
+	fmt.Printf("  %sSignals%s       %s   %s   %s\n",
+		gray, reset,
+		sig("logs", ov.Telemetry.Logs),
+		sig("traces", ov.Telemetry.Traces),
+		sig("metrics", ov.Telemetry.Metrics))
+	fmt.Printf("  %sWorkspace%s     %d services · %d alert groups · %s%d firing%s\n",
+		gray, reset, ov.ServiceCount, ov.AlertGroupCount, fireCol, ov.FiringAlertCount, reset)
 }
 
 func loadDotEnv(path string) {
@@ -177,13 +231,31 @@ func main() {
 			os.Exit(1)
 		}
 		switch os.Args[2] {
-		case "overview":
+		case "status", "overview":
+			wantJSON := len(os.Args) >= 4 && os.Args[3] == "--json"
+			start := time.Now()
 			text, err := client.WorkspaceOverview(context.Background())
 			if err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				if wantJSON {
+					_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"connected": false, "endpoint": client.Endpoint, "error": err.Error()})
+				} else {
+					fmt.Fprintf(os.Stderr, "\x1b[38;5;203m● Last9 MCP Disconnected\x1b[0m  (%s)\n  Error: %v\n", client.Endpoint, err)
+				}
 				os.Exit(1)
 			}
-			fmt.Println(text)
+			elapsed := time.Since(start).Round(time.Millisecond)
+			if wantJSON {
+				var parsed any
+				if json.Unmarshal([]byte(text), &parsed) == nil {
+					enc := json.NewEncoder(os.Stdout)
+					enc.SetIndent("", "  ")
+					_ = enc.Encode(parsed)
+				} else {
+					fmt.Println(text)
+				}
+				return
+			}
+			printMCPStatus(client.Endpoint, elapsed, text)
 		case "profile":
 			if len(os.Args) < 4 {
 				usage()
