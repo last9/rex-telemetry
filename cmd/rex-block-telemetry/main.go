@@ -319,8 +319,9 @@ func main() {
 	case "selected", "context":
 		fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
 		sockFlag := fs.String("socket", "", "explicit rex-telemetry socket path")
+		blockFlag := fs.String("block", "", "target Rex block ID")
 		_ = fs.Parse(os.Args[2:])
-		sock, err := rpc.ResolveClientSocket(*sockFlag)
+		sock, err := rpc.ResolveClientSocket(*sockFlag, *blockFlag)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -342,6 +343,7 @@ func main() {
 	case "focus":
 		fs := flag.NewFlagSet("focus", flag.ExitOnError)
 		sockFlag := fs.String("socket", "", "explicit rex-telemetry socket path")
+		blockFlag := fs.String("block", "", "target Rex block ID")
 		view := fs.String("view", "", "switch top-level view: services | exceptions")
 		svc := fs.String("service", "", "drill into live traces for service")
 		traceID := fs.String("trace", "", "open live trace waterfall by trace_id")
@@ -351,7 +353,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "provide at least one of --service, --trace, or --view")
 			os.Exit(2)
 		}
-		sock, err := rpc.ResolveClientSocket(*sockFlag)
+		sock, err := rpc.ResolveClientSocket(*sockFlag, *blockFlag)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

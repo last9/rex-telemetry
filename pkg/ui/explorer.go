@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 
 	"github.com/last9/rex-telemetry/pkg/mcp"
 	"github.com/last9/rex-telemetry/pkg/model"
@@ -108,10 +109,10 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		renderExplorer(level, services, exceptions, traceList, activeTrace, activeService, cursor, spanCursor, query, filterMode, showInspector, statusMsg, state)
 	}
 
-	loadServices := func() error {
+	loadServices := func(ctx context.Context) error {
 		statusMsg = "Fetching services from Last9 MCP..."
 		draw()
-		rows, err := client.ServiceSummary(context.Background(), 60, 30)
+		rows, err := client.ServiceSummary(ctx, 60, 30)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
 			return err
@@ -125,10 +126,10 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		return nil
 	}
 
-	loadExceptions := func() error {
+	loadExceptions := func(ctx context.Context) error {
 		statusMsg = "Fetching exceptions from Last9 MCP..."
 		draw()
-		rows, err := client.Exceptions(context.Background(), 60, 30)
+		rows, err := client.Exceptions(ctx, 60, 30)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
 			return err
@@ -142,10 +143,10 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		return nil
 	}
 
-	loadTraces := func(svc string) error {
+	loadTraces := func(ctx context.Context, svc string) error {
 		statusMsg = fmt.Sprintf("Fetching traces for %s...", svc)
 		draw()
-		rows, err := client.ServiceTraces(context.Background(), svc, 60, 20)
+		rows, err := client.ServiceTraces(ctx, svc, 60, 20)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
 			return err
@@ -159,10 +160,10 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		return nil
 	}
 
-	loadWaterfall := func(traceID, highlightSpanID string, backTo explorerLevel) error {
+	loadWaterfall := func(ctx context.Context, traceID, highlightSpanID string, backTo explorerLevel) error {
 		statusMsg = fmt.Sprintf("Fetching waterfall for %s...", truncRight(traceID, 12))
 		draw()
-		tr, err := client.TraceWaterfall(context.Background(), traceID)
+		tr, err := client.TraceWaterfall(ctx, traceID)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
 			return err
@@ -188,10 +189,8 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				return err
 			}
 		}
+		// Keep activeService bound to traceList; waterfall breadcrumb uses activeTrace.Service.
 		activeTrace = tr
-		if tr.Service != "" {
-			activeService = tr.Service
-		}
 		waterfallBack = backTo
 		level = levelWaterfall
 		spanCursor = targetSpan
@@ -199,7 +198,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		return nil
 	}
 
-	_ = loadServices()
+	_ = loadServices(context.Background())
 
 	keyCh := make(chan []byte, 16)
 	go func() {
@@ -222,6 +221,17 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		var b []byte
 		select {
 		case cmd := <-focusCh:
+			if !cmd.Deadline.IsZero() && time.Now().After(cmd.Deadline) {
+				if cmd.Reply != nil {
+					cmd.Reply <- rpc.FocusResult{OK: false, Error: "focus command expired before execution"}
+				}
+				continue
+			}
+			reqCtx := context.Background()
+			var cancel context.CancelFunc
+			if !cmd.Deadline.IsZero() {
+				reqCtx, cancel = context.WithDeadline(reqCtx, cmd.Deadline)
+			}
 			filterMode = false
 			var err error
 			switch {
@@ -230,22 +240,22 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				if back == levelWaterfall {
 					back = waterfallBack
 				}
-				err = loadWaterfall(cmd.TraceID, cmd.SpanID, back)
+				err = loadWaterfall(reqCtx, cmd.TraceID, cmd.SpanID, back)
 				if err == nil {
 					statusMsg = "Agent focused trace " + truncRight(cmd.TraceID, 12)
 				}
 			case cmd.Service != "":
-				err = loadTraces(cmd.Service)
+				err = loadTraces(reqCtx, cmd.Service)
 				if err == nil {
 					statusMsg = "Agent focused service " + cmd.Service
 				}
 			case cmd.View == "exceptions":
-				err = loadExceptions()
+				err = loadExceptions(reqCtx)
 				if err == nil {
 					statusMsg = "Agent focused Exceptions"
 				}
 			case cmd.View == "services":
-				err = loadServices()
+				err = loadServices(reqCtx)
 				if err == nil {
 					statusMsg = "Agent focused Services"
 				}
@@ -253,7 +263,9 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				err = fmt.Errorf("unsupported focus command")
 				statusMsg = "Error: " + err.Error()
 			}
-			// Publish updated state before replying so immediate follow-up `selected` sees it.
+			if cancel != nil {
+				cancel()
+			}
 			syncRPC()
 			if cmd.Reply != nil {
 				if err != nil {
@@ -298,7 +310,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			query = ""
 			cursor = 0
 			if len(services) == 0 {
-				_ = loadServices()
+				_ = loadServices(context.Background())
 			}
 		case b[0] == '2':
 			level = levelExceptions
@@ -306,7 +318,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			query = ""
 			cursor = 0
 			if len(exceptions) == 0 {
-				_ = loadExceptions()
+				_ = loadExceptions(context.Background())
 			}
 		case b[0] == 'j' || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'B'):
 			if level == levelWaterfall {
@@ -342,18 +354,18 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				f := filterServices(services, query)
 				if cursor >= 0 && cursor < len(f) {
 					prevTop = levelServices
-					_ = loadTraces(f[cursor].Service)
+					_ = loadTraces(context.Background(), f[cursor].Service)
 				}
 			case levelExceptions:
 				f := filterExceptions(exceptions, query)
 				if cursor >= 0 && cursor < len(f) {
 					prevTop = levelExceptions
-					_ = loadTraces(f[cursor].ServiceName)
+					_ = loadTraces(context.Background(), f[cursor].ServiceName)
 				}
 			case levelTraceList:
 				f := filterTraces(traceList, query)
 				if cursor >= 0 && cursor < len(f) {
-					_ = loadWaterfall(f[cursor].TraceID, "", levelTraceList)
+					_ = loadWaterfall(context.Background(), f[cursor].TraceID, "", levelTraceList)
 				}
 			}
 		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || b[0] == 27 || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
@@ -383,14 +395,14 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		case b[0] == 'r':
 			switch level {
 			case levelServices:
-				_ = loadServices()
+				_ = loadServices(context.Background())
 			case levelExceptions:
-				_ = loadExceptions()
+				_ = loadExceptions(context.Background())
 			case levelTraceList:
-				_ = loadTraces(activeService)
+				_ = loadTraces(context.Background(), activeService)
 			case levelWaterfall:
 				if activeTrace != nil {
-					_ = loadWaterfall(activeTrace.TraceID, "", waterfallBack)
+					_ = loadWaterfall(context.Background(), activeTrace.TraceID, "", waterfallBack)
 				}
 			}
 		case b[0] == 'i':

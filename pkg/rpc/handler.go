@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/last9/rex-telemetry/pkg/model"
 )
@@ -17,11 +18,12 @@ type FocusResult struct {
 
 // FocusCommand asks a live explorer pane to navigate to a view, service, trace, or span.
 type FocusCommand struct {
-	View    string           `json:"view,omitempty"`    // services | exceptions
-	Service string           `json:"service,omitempty"` // drill into this service's traces
-	TraceID string           `json:"trace_id,omitempty"`
-	SpanID  string           `json:"span_id,omitempty"`
-	Reply   chan FocusResult `json:"-"`
+	View     string           `json:"view,omitempty"`    // services | exceptions
+	Service  string           `json:"service,omitempty"` // drill into this service's traces
+	TraceID  string           `json:"trace_id,omitempty"`
+	SpanID   string           `json:"span_id,omitempty"`
+	Deadline time.Time        `json:"-"`
+	Reply    chan FocusResult `json:"-"`
 }
 
 // Snapshot holds a complete view update published atomically under BlockState's mutex.

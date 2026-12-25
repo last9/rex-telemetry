@@ -2,6 +2,8 @@ package rpc
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -152,19 +154,65 @@ func TestPublishSnapshotRaceFreeAndSpanCount(t *testing.T) {
 	}
 }
 
-func TestSocketRefusesClobberingLiveViewer(t *testing.T) {
-	sock := filepath.Join(t.TempDir(), "viewer.sock")
+func TestSocketPathLengthAndIsolation(t *testing.T) {
+	// Verify Darwin 104-byte sun_path safety with a full Rex block UUID.
+	p := SocketPathForBlock("block:01a2ab17-62d8-7810-b40c-de8f79b2ddbb")
+	if len(p) >= maxUnixSocketPathBytes {
+		t.Fatalf("socket path exceeds Darwin sun_path budget (%d bytes): %s", len(p), p)
+	}
+
+	// Use a short /tmp path so the test binds reliably on Darwin.
+	sock := fmt.Sprintf("/tmp/rxt-test-%d.sock", time.Now().UnixNano())
+	defer os.Remove(sock)
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	st := &BlockState{View: "services"}
+	st := &BlockState{Flavor: "io.last9.telemetry.explorer", View: "services"}
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- ServeSocket(ctx, sock, st) }()
-	time.Sleep(50 * time.Millisecond)
 
-	if err := ServeSocket(ctx, sock, st); err == nil {
-		t.Fatalf("expected second ServeSocket on active path to fail instead of unlinking")
+	// Wait until the first listener responds to a real RPC.
+	ready := false
+	for i := 0; i < 40; i++ {
+		if raw, err := QuerySocket(sock, "context"); err == nil && strings.Contains(string(raw), "services") {
+			ready = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
+	if !ready {
+		t.Fatalf("first ServeSocket never became ready at %s", sock)
+	}
+
+	// Second ServeSocket on the same active path must fail without unlinking.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel2()
+	if err := ServeSocket(ctx2, sock, st); err == nil || !strings.Contains(err.Error(), "already active") {
+		t.Fatalf("expected 'already active' error, got: %v", err)
+	}
+
+	// Original listener must still respond after the rejected collision.
+	if raw, err := QuerySocket(sock, "context"); err != nil || !strings.Contains(string(raw), "services") {
+		t.Fatalf("original listener stopped responding after collision: raw=%q err=%v", string(raw), err)
+	}
+
+	// Non-socket regular files must never be deleted.
+	regFile := filepath.Join(t.TempDir(), "keep.txt")
+	if err := os.WriteFile(regFile, []byte("precious"), 0o600); err != nil {
+		t.Fatalf("write regFile: %v", err)
+	}
+	if len(regFile) < maxUnixSocketPathBytes {
+		if err := ServeSocket(ctx2, regFile, st); err == nil || !strings.Contains(err.Error(), "non-socket") {
+			t.Fatalf("expected non-socket refusal, got: %v", err)
+		}
+		if data, err := os.ReadFile(regFile); err != nil || string(data) != "precious" {
+			t.Fatalf("regular file was modified or removed: err=%v data=%q", err, string(data))
+		}
+	}
+
 	cancel()
-	<-errCh
+	if err := <-errCh; err != nil {
+		t.Fatalf("first ServeSocket returned unexpected error on shutdown: %v", err)
+	}
 }

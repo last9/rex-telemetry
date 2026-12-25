@@ -194,13 +194,20 @@ end
 
 function M.send_selected_to_agent(ctx, opts)
   local _, bin = resolve_paths(opts)
-  local out, err = rex.exec({ bin, "selected" })
+  local cmd = { bin, "selected" }
+  if ctx ~= nil and ctx.block_id ~= nil and ctx.block_id ~= "" then
+    table.insert(cmd, "--block")
+    table.insert(cmd, ctx.block_id)
+  end
+  local out, err = rex.exec(cmd)
   if err ~= nil then
-    return
+    error("rex-telemetry selected failed: " .. tostring(err), 0)
   end
   local text = type(out) == "table" and (out.stdout or "") or tostring(out or "")
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
-  if text == "" then return end
+  if text == "" then
+    error("rex-telemetry selected returned empty output", 0)
+  end
 
   local target = pick_target_terminal(ctx and ctx.session_id, ctx and ctx.block_id, opts)
   if target == nil then

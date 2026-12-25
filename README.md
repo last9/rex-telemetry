@@ -83,7 +83,7 @@ Direct one-shot MCP commands are also available (`./rex-block-telemetry mcp stat
 
 ### Two-Way Human <-> Agent Collaboration
 
-While `explore` or `view` is running in one Rex pane, you and a coding agent (Claude Code, Codex, etc.) in the adjacent pane share the same live telemetry state over `/tmp/rex-telemetry.sock`:
+While `explore` or `view` is running in one Rex pane, you and a coding agent (Claude Code, Codex, etc.) in the adjacent pane share live telemetry state over per-pane Unix sockets (auto-discovered when one viewer is running, or selectable via `--block <id>` / `--socket <path>`):
 
 1. **Human -> Agent:** Highlight any Service, Exception, Trace, Span, or `.pprof` frame and press **`Option+Cmd+A`** (`Telemetry: Send Selected to Side Agent`) to paste the structured context straight into the adjacent agent pane. Or have the agent pull it directly:
    ```bash
