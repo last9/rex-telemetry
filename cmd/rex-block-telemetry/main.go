@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -81,8 +82,9 @@ func usage() {
   %s mcp trace   <trace_id>
   %s selected
   %s context
+  %s focus   [--service <svc>] [--trace <id> [--span <id>]] [--view services|exceptions]
   %s promql  <promql-expression>
-`, bin, bin, bin, bin, bin, bin, bin, bin, bin)
+`, bin, bin, bin, bin, bin, bin, bin, bin, bin, bin)
 }
 
 func printMCPStatus(endpoint string, latency time.Duration, raw string) {
@@ -307,6 +309,37 @@ func main() {
 
 	case "selected", "context":
 		raw, err := rpc.QuerySocket(rpc.DefaultSocketPath, os.Args[1])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		var v any
+		if json.Unmarshal(raw, &v) == nil {
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(v)
+		} else {
+			fmt.Print(string(raw))
+		}
+
+	case "focus":
+		fs := flag.NewFlagSet("focus", flag.ExitOnError)
+		view := fs.String("view", "", "switch top-level view: services | exceptions")
+		svc := fs.String("service", "", "drill into live traces for service")
+		traceID := fs.String("trace", "", "open live trace waterfall by trace_id")
+		spanID := fs.String("span", "", "highlight span_id inside trace waterfall")
+		_ = fs.Parse(os.Args[2:])
+		if *view == "" && *svc == "" && *traceID == "" {
+			fmt.Fprintln(os.Stderr, "provide at least one of --service, --trace, or --view")
+			os.Exit(2)
+		}
+		raw, err := rpc.CallSocket(rpc.DefaultSocketPath, rpc.Request{
+			Method:  "focus",
+			View:    *view,
+			Service: *svc,
+			TraceID: *traceID,
+			SpanID:  *spanID,
+		})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

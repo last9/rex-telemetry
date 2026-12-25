@@ -9,6 +9,14 @@ import (
 	"github.com/last9/rex-telemetry/pkg/model"
 )
 
+// FocusCommand asks a live explorer pane to navigate to a view, service, trace, or span.
+type FocusCommand struct {
+	View    string `json:"view,omitempty"`    // services | exceptions
+	Service string `json:"service,omitempty"` // drill into this service's traces
+	TraceID string `json:"trace_id,omitempty"`
+	SpanID  string `json:"span_id,omitempty"`
+}
+
 // BlockState holds one running block's live telemetry data and cursor selection.
 // Both the UI renderer and Rex Block API methods read/write this struct.
 type BlockState struct {
@@ -27,6 +35,31 @@ type BlockState struct {
 	Exceptions   []model.ExceptionRow
 	SelectedIdx  int
 	SelectedSpan int
+	focusCh      chan FocusCommand
+}
+
+// FocusCh returns the channel receiving agent-driven focus commands.
+func (s *BlockState) FocusCh() <-chan FocusCommand {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.focusCh == nil {
+		s.focusCh = make(chan FocusCommand, 8)
+	}
+	return s.focusCh
+}
+
+// RequestFocus queues a navigation command for the live explorer UI.
+func (s *BlockState) RequestFocus(cmd FocusCommand) {
+	s.mu.Lock()
+	if s.focusCh == nil {
+		s.focusCh = make(chan FocusCommand, 8)
+	}
+	ch := s.focusCh
+	s.mu.Unlock()
+	select {
+	case ch <- cmd:
+	default:
+	}
 }
 
 // MoveSelection shifts the active cursor by delta, clamped to valid bounds.

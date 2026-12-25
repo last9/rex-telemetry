@@ -140,7 +140,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		statusMsg = fmt.Sprintf("Loaded %d traces for %s", len(rows), svc)
 	}
 
-	loadWaterfall := func(traceID string) {
+	loadWaterfall := func(traceID, highlightSpanID string) {
 		statusMsg = fmt.Sprintf("Fetching waterfall for %s...", truncRight(traceID, 12))
 		draw()
 		tr, err := client.TraceWaterfall(context.Background(), traceID)
@@ -149,21 +149,73 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			return
 		}
 		activeTrace = tr
+		if activeService == "" {
+			activeService = tr.Service
+		}
 		level = levelWaterfall
 		spanCursor = 0
+		if highlightSpanID != "" {
+			for i, sp := range tr.Spans {
+				if sp.SpanID == highlightSpanID {
+					spanCursor = i
+					break
+				}
+			}
+		}
 		statusMsg = fmt.Sprintf("Loaded %d spans (%s)", len(tr.Spans), formatDurationMS(tr.DurationMS))
 	}
 
 	loadServices()
 
-	buf := make([]byte, 8)
+	keyCh := make(chan []byte, 16)
+	go func() {
+		buf := make([]byte, 8)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if err != nil || n == 0 {
+				close(keyCh)
+				return
+			}
+			cp := make([]byte, n)
+			copy(cp, buf[:n])
+			keyCh <- cp
+		}
+	}()
+
+	focusCh := state.FocusCh()
 	for {
 		draw()
-		n, err := os.Stdin.Read(buf)
-		if err != nil || n == 0 {
-			return nil
+		var b []byte
+		select {
+		case cmd := <-focusCh:
+			filterMode = false
+			query = ""
+			switch {
+			case cmd.TraceID != "":
+				loadWaterfall(cmd.TraceID, cmd.SpanID)
+				statusMsg = "Agent focused trace " + truncRight(cmd.TraceID, 12)
+			case cmd.Service != "":
+				loadTraces(cmd.Service)
+				statusMsg = "Agent focused service " + cmd.Service
+			case cmd.View == "exceptions":
+				level = levelExceptions
+				prevTop = levelExceptions
+				loadExceptions()
+				statusMsg = "Agent focused Exceptions"
+			case cmd.View == "services":
+				level = levelServices
+				prevTop = levelServices
+				loadServices()
+				statusMsg = "Agent focused Services"
+			}
+			continue
+		case k, ok := <-keyCh:
+			if !ok {
+				return nil
+			}
+			b = k
 		}
-		b := buf[:n]
+		n := len(b)
 
 		if filterMode {
 			switch {
@@ -247,7 +299,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			case levelTraceList:
 				f := filterTraces(traceList, query)
 				if cursor >= 0 && cursor < len(f) {
-					loadWaterfall(f[cursor].TraceID)
+					loadWaterfall(f[cursor].TraceID, "")
 				}
 			}
 		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || b[0] == 27 || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
@@ -275,7 +327,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				loadTraces(activeService)
 			case levelWaterfall:
 				if activeTrace != nil {
-					loadWaterfall(activeTrace.TraceID)
+					loadWaterfall(activeTrace.TraceID, "")
 				}
 			}
 		case b[0] == 'i':

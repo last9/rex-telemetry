@@ -81,12 +81,21 @@ Navigation inside the explorer matches Rex's file browser:
 
 Direct one-shot MCP commands are also available (`./rex-block-telemetry mcp status [--json]`, `mcp trace <trace_id>`, `mcp profile <service> cpu`).
 
-While a live MCP trace or profile is open, any coding agent in an adjacent Rex pane can query whatever span or function you currently have highlighted:
+### Two-Way Human <-> Agent Collaboration
 
-```bash
-./rex-block-telemetry selected
-./rex-block-telemetry context
-```
+While `explore` or `view` is running in one Rex pane, you and a coding agent (Claude Code, Codex, etc.) in the adjacent pane share the same live telemetry state over `/tmp/rex-telemetry.sock`:
+
+1. **Human -> Agent:** Highlight any Service, Exception, Trace, Span, or `.pprof` frame and press **`Option+Cmd+A`** (`Telemetry: Send Selected to Side Agent`) to paste the structured context straight into the adjacent agent pane. Or have the agent pull it directly:
+   ```bash
+   ./rex-block-telemetry selected
+   ./rex-block-telemetry context
+   ```
+2. **Agent -> Human:** While investigating in the side pane, the agent can navigate your open explorer live so you see the exact service, exception list, trace waterfall, or slow span it found:
+   ```bash
+   ./rex-block-telemetry focus --view exceptions
+   ./rex-block-telemetry focus --service tempo-api
+   ./rex-block-telemetry focus --trace <32-char-trace-id> --span <16-char-span-id>
+   ```
 
 ### Rex `1.1.0-preview.4` Command Palette Integration
 
