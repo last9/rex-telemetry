@@ -28,19 +28,51 @@ Built by [Last9](https://last9.io) under the Apache 2.0 license.
 
 ## Quickstart (Pre-SDK Core + Rex `1.1.0-preview.4` Bridge)
 
-While Superlogical's public Block SDK is pending, the Go core and CLI/interactive viewer work today:
+While Superlogical's public Block SDK is pending, the Go core, interactive viewer, and Last9 MCP client work today:
 
 ```bash
-make test                                  # run OTLP, JSONL, pprof, and PromQL tests
+make test                                  # run OTLP, JSONL, pprof, MCP, and PromQL tests
 make run                                   # inspect testdata/sample.otlp.json as JSON
 make view                                  # open interactive trace waterfall + live RPC socket
 ```
 
-While `make view` is running, query the live highlighted span/log/frame from another Rex pane (or coding agent):
+### Trying the `.pprof` Viewer
+
+Open the included Go memory profile (or any local/remote `.pprof` / `.pb.gz` file):
+
+```bash
+make view FILE=testdata/sample.pprof
+# or generate a fresh profile from any Go package:
+go test -memprofile=/tmp/mem.pprof ./pkg/rpc && ./rex-block-telemetry view /tmp/mem.pprof
+```
+
+Interactive controls inside the `.pprof` viewer:
+- `j` / `k` (or arrow keys): move selection
+- `Ctrl+d` / `Ctrl+u`, `g` / `G`: half-page scroll, jump to top/bottom
+- `v` or `Tab`: cycle sample type (`inuse_space`, `alloc_space`, `inuse_objects`, `alloc_objects`, `cpu`)
+- `s`: cycle sort order (`cum` -> `flat` -> `name`)
+- `/` then type + `Enter`: live filter by function or file (`c` to clear)
+- `i`: toggle the inspector (shows `← caller`, `→ callee`, and a live source snippet around `file:line`)
+- `q`: quit
+
+While `make view` is running, query the live highlighted span, log row, or pprof frame (including callers, callees, and `file:line`) from another Rex pane or coding agent:
 
 ```bash
 ./rex-block-telemetry selected
 ./rex-block-telemetry context
+```
+
+### Live Last9 MCP Mode
+
+Point `rex-telemetry` at your Last9 MCP endpoint to render live traces and continuous profiles in the same interactive viewer:
+
+```bash
+export LAST9_MCP_URL="https://<your-last9-mcp-endpoint>"
+export LAST9_MCP_TOKEN="<your-token>"
+
+./rex-block-telemetry mcp overview
+./rex-block-telemetry mcp trace <32-char-trace-id>
+./rex-block-telemetry mcp profile <service-name> cpu
 ```
 
 To open the currently selected file in Rex's `com.superlogical.fs.browser` with `Option+Cmd+T`, load `rex/telemetry.lua` from `~/.config/rex/init.lua`:
