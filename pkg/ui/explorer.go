@@ -200,18 +200,25 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 
 	_ = loadServices(context.Background())
 
-	keyCh := make(chan []byte, 16)
+	keyCh := make(chan []byte, 32)
 	go func() {
-		buf := make([]byte, 8)
+		buf := make([]byte, 32)
+		var pending []byte
 		for {
 			n, err := os.Stdin.Read(buf)
 			if err != nil || n == 0 {
+				if len(pending) > 0 {
+					keyCh <- pending
+				}
 				close(keyCh)
 				return
 			}
-			cp := make([]byte, n)
-			copy(cp, buf[:n])
-			keyCh <- cp
+			pending = append(pending, buf[:n]...)
+			var keys [][]byte
+			keys, pending = splitKeys(pending)
+			for _, k := range keys {
+				keyCh <- k
+			}
 		}
 	}()
 
@@ -444,29 +451,41 @@ func renderExplorer(
 	sep := gray + strings.Repeat("─", cols) + reset
 	var lines []string
 
-	// Top tabs + breadcrumb
-	tab1 := dim + "[1] Services" + reset
-	tab2 := dim + "[2] Exceptions" + reset
-	if level == levelServices {
-		tab1 = bold + cyan + "[1] Services" + reset
-	} else if level == levelExceptions {
-		tab2 = bold + cyan + "[2] Exceptions" + reset
+	// Top tabs + breadcrumb (guaranteed <= cols-1 visible columns)
+	tab1Text, tab2Text := "[1] Services", "[2] Exceptions"
+	brand := "LAST9 EXPLORER"
+	if cols < 96 && (level == levelTraceList || level == levelWaterfall) {
+		brand = "L9"
+		tab1Text, tab2Text = "[1]Svc", "[2]Exc"
 	}
-	crumb := ""
+	tab1 := dim + tab1Text + reset
+	tab2 := dim + tab2Text + reset
+	if level == levelServices {
+		tab1 = bold + cyan + tab1Text + reset
+	} else if level == levelExceptions {
+		tab2 = bold + cyan + tab2Text + reset
+	}
+	usedCols := len([]rune(brand)) + 2 + len([]rune(tab1Text)) + 2 + len([]rune(tab2Text))
+
+	var suffix string
 	if level == levelTraceList {
 		f := filterTraces(traceList, query)
-		crumb = fmt.Sprintf("  %s› %s › Traces (%d/%d)%s", yellow, activeService, min(cursor+1, len(f)), len(f), reset)
+		counter := fmt.Sprintf(" (%d/%d)", min(cursor+1, len(f)), len(f))
+		avail := max(6, cols-1-usedCols-2-len([]rune(counter)))
+		suffix = "  " + yellow + truncRight("› "+activeService+" › Traces", avail) + counter + reset
 	} else if level == levelWaterfall && activeTrace != nil {
 		svcLabel := activeTrace.Service
 		if svcLabel == "" {
 			svcLabel = activeService
 		}
-		crumb = fmt.Sprintf("  %s› %s › %s (%d/%d spans)%s", yellow, svcLabel, truncRight(activeTrace.TraceID, 12), min(spanCursor+1, len(activeTrace.Spans)), len(activeTrace.Spans), reset)
+		counter := fmt.Sprintf(" (%d/%d)", min(spanCursor+1, len(activeTrace.Spans)), len(activeTrace.Spans))
+		avail := max(6, cols-1-usedCols-2-len([]rune(counter)))
+		suffix = "  " + yellow + truncRight("› "+svcLabel+" › "+truncRight(activeTrace.TraceID, 10), avail) + counter + reset
+	} else if query != "" {
+		avail := max(4, cols-1-usedCols-4)
+		suffix = fmt.Sprintf("  %s/%s/%s", yellow, truncRight(query, avail), reset)
 	}
-	header := fmt.Sprintf("%s%sLAST9 EXPLORER%s  %s  %s%s", bold, white, reset, tab1, tab2, crumb)
-	if query != "" {
-		header += fmt.Sprintf("  %s/%s/%s", yellow, query, reset)
-	}
+	header := fmt.Sprintf("%s%s%s%s  %s  %s%s", bold, white, brand, reset, tab1, tab2, suffix)
 	lines = append(lines, header, sep)
 
 	inspectorBudget := 0
@@ -626,6 +645,47 @@ func renderExplorer(
 	}
 	out.WriteString("\x1b[J")
 	fmt.Print(out.String())
+}
+
+// splitKeys parses all complete keystrokes and CSI escape sequences from buf,
+// returning emitted keys and any trailing incomplete escape prefix.
+func splitKeys(buf []byte) ([][]byte, []byte) {
+	var keys [][]byte
+	i := 0
+	for i < len(buf) {
+		if buf[i] != 27 {
+			keys = append(keys, []byte{buf[i]})
+			i++
+			continue
+		}
+		// ESC at end of buffer: treat as lone ESC (most terminals send CSI in one write)
+		if i+1 >= len(buf) {
+			keys = append(keys, []byte{27})
+			i++
+			break
+		}
+		if buf[i+1] != '[' {
+			keys = append(keys, []byte{27})
+			i++
+			continue
+		}
+		// CSI sequence: ESC [ <params/intermediates> <final byte 0x40..0x7e>
+		j := i + 2
+		for j < len(buf) && (buf[j] < 0x40 || buf[j] > 0x7e) {
+			j++
+		}
+		if j >= len(buf) {
+			// Incomplete CSI sequence; keep remainder for next read.
+			rem := make([]byte, len(buf)-i)
+			copy(rem, buf[i:])
+			return keys, rem
+		}
+		seq := make([]byte, j-i+1)
+		copy(seq, buf[i:j+1])
+		keys = append(keys, seq)
+		i = j + 1
+	}
+	return keys, nil
 }
 
 func formatDurationMS(ms float64) string {

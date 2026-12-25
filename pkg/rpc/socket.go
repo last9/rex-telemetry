@@ -6,12 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -101,9 +103,13 @@ func ServeSocket(ctx context.Context, sockPath string, state *BlockState) error 
 		if info.Mode()&os.ModeSocket == 0 {
 			return fmt.Errorf("refusing to remove non-socket path: %s", sockPath)
 		}
-		if conn, derr := net.DialTimeout("unix", sockPath, 200*time.Millisecond); derr == nil {
+		conn, derr := net.DialTimeout("unix", sockPath, 200*time.Millisecond)
+		if derr == nil {
 			_ = conn.Close()
 			return fmt.Errorf("socket %s is already active in another viewer", sockPath)
+		}
+		if !errors.Is(derr, syscall.ECONNREFUSED) {
+			return fmt.Errorf("refusing to remove socket %s (%v)", sockPath, derr)
 		}
 		if rerr := os.Remove(sockPath); rerr != nil {
 			return fmt.Errorf("remove stale socket %s: %w", sockPath, rerr)

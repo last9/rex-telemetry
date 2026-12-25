@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,5 +215,22 @@ func TestSocketPathLengthAndIsolation(t *testing.T) {
 	cancel()
 	if err := <-errCh; err != nil {
 		t.Fatalf("first ServeSocket returned unexpected error on shutdown: %v", err)
+	}
+
+	// Live non-stream Unix datagram socket must never be unlinked.
+	dgramSock := fmt.Sprintf("/tmp/rxt-dgram-%d.sock", time.Now().UnixNano())
+	pc, err := net.ListenPacket("unixgram", dgramSock)
+	if err != nil {
+		t.Fatalf("listen unixgram: %v", err)
+	}
+	defer func() {
+		_ = pc.Close()
+		_ = os.Remove(dgramSock)
+	}()
+	if err := ServeSocket(ctx2, dgramSock, st); err == nil {
+		t.Fatalf("expected error when unixgram listener occupies path")
+	}
+	if _, err := os.Lstat(dgramSock); err != nil {
+		t.Fatalf("live unixgram socket was removed: %v", err)
 	}
 }

@@ -195,7 +195,10 @@ end
 function M.send_selected_to_agent(ctx, opts)
   local _, bin = resolve_paths(opts)
   local cmd = { bin, "selected" }
-  if ctx ~= nil and ctx.block_id ~= nil and ctx.block_id ~= "" then
+  if opts ~= nil and opts.socket ~= nil and opts.socket ~= "" then
+    table.insert(cmd, "--socket")
+    table.insert(cmd, opts.socket)
+  elseif ctx ~= nil and ctx.block_id ~= nil and ctx.block_id ~= "" then
     table.insert(cmd, "--block")
     table.insert(cmd, ctx.block_id)
   end
