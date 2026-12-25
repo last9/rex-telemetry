@@ -148,17 +148,14 @@ end
 local function find_adjacent_terminal(session_id, current_block_id)
   local args = {}
   if session_id ~= nil then args.session_id = session_id end
-  local view, err = rex.session.view(args)
-  if err ~= nil or view == nil or view.windows == nil then
+  local view, verr = rex.session.view(args)
+  local list, lerr = rex.session.list_blocks(args)
+  if verr ~= nil or lerr ~= nil or view == nil or list == nil or list.blocks == nil then
     return nil
   end
-  for _, w in ipairs(view.windows) do
-    if w.window_id == view.active_window_id and w.blocks ~= nil then
-      for _, b in ipairs(w.blocks) do
-        if b.block_id ~= current_block_id and b.creator_name == "com.superlogical.terminal" then
-          return b.block_id
-        end
-      end
+  for _, b in ipairs(list.blocks) do
+    if b.window_id == view.active_window_id and b.block_id ~= current_block_id and b.creator_name == "com.superlogical.terminal" then
+      return b.block_id
     end
   end
   return nil
