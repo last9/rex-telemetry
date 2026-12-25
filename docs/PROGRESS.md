@@ -9,14 +9,13 @@
 - [x] Defined v0.1 scope in [SPEC-v0.1.md](SPEC-v0.1.md) (offline file opener + live Last9 explorer, zero PTY, zero bloat).
 - [x] Defined structured agent-introspection contract in [BLOCK-API.md](BLOCK-API.md).
 - [x] Initialized Go module and core packages (`pkg/model`, `pkg/parsers`, `pkg/rpc`, `cmd/rex-block-telemetry`).
-- [x] Inspected local Rex installation and release channels:
-  - Installed: `Rex.app 1.0.1 (build 2429)` on `stable-arm64` (`Rex 1.0.1`, API rev 31). Already supports `--block-dir` and `--block-plugin-reload`.
-  - Preview (`preview-arm64`): `1.0.2 (build 2522)` today (currently bundles `Rex 1.0.1`; earlier `2490`/`2512` builds bundled the preview plugins).
-  - Snapshot (`snapshot-arm64`): `1.0.3 (build 2524)` from Dec 24 21:56 UTC, bundling **`Rex 1.1.0-preview.4`** (63.1 MB, includes the non-terminal filesystem browser & generic viewer plugins).
+- [x] Inspected live `rex 1.1.0-preview.4` (API rev 69) creators (`com.superlogical.fs.browser`, `com.superlogical.viewer.file`, `com.superlogical.audio`) and saved conventions in [REX-1.1-PREVIEW-SCHEMAS.md](REX-1.1-PREVIEW-SCHEMAS.md).
+- [x] Implemented stdlib `.pprof` protobuf/gzip parser (`pkg/parsers/pprof.go`) with unit tests.
+- [x] Implemented live Last9 / Prometheus PromQL client (`pkg/last9/client.go`) with `httptest` unit tests.
+- [x] Implemented interactive `view` mode (`pkg/ui/viewer.go`) + live Unix socket RPC (`pkg/rpc/socket.go`: `selected`, `context`, `trace_waterfall`) so agents in adjacent Rex panes can query highlighted telemetry.
+- [x] Implemented Rex `1.1.0-preview.4` Lua bridge (`rex/telemetry.lua`) reading `com.superlogical.fs.selected` -> opening `rex-block-telemetry view` in a split or floating layer (`session.new_layer`).
 
 ## Next Steps (When Resuming)
-- [ ] Switch Rex to **Snapshot** (`Settings > General > App Version > Update Channel > Snapshot`) to inspect `Rex 1.1.0-preview.4` block creators (`rex block types --json`) and opener conventions live.
-- [ ] Implement real protobuf `.pprof` parser in `pkg/parsers/pprof.go` (using `google/pprof/profile` or stdlib `compress/gzip` + wire decoder).
-- [ ] Implement real `.parquet` reader in `pkg/parsers/parquet.go`.
-- [ ] Add `pkg/last9` live HTTP/PromQL/ClickHouse client (`LAST9_ENDPOINT`, `LAST9_API_KEY`).
-- [ ] Wire `internal/rexsdk` adapter as soon as Superlogical publishes the Rex Block SDK.
+- [ ] Reach out to Mitchell / Superlogical for early Block SDK access to replace `pkg/ui` + Unix socket with a native `rex.plugin` adapter (`internal/rexsdk`).
+- [ ] Add `.parquet` reader in `pkg/parsers/parquet.go`.
+- [ ] Add live Last9 traces/logs endpoints to `pkg/last9` alongside PromQL.
