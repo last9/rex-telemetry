@@ -333,7 +333,7 @@ func renderExplorer(
 	switch level {
 	case levelServices:
 		f := filterServices(services, query)
-		svcW := max(14, cols-50)
+		svcW := max(12, cols-49)
 		lines = append(lines, fmt.Sprintf("%s  %-*s %-12s %8s %8s %6s %6s%s",
 			dim, svcW, "SERVICE", "ENV", "RPM", "REQS", "4XX", "5XX", reset))
 		listRows--
@@ -361,8 +361,9 @@ func renderExplorer(
 
 	case levelExceptions:
 		f := filterExceptions(exceptions, query)
-		typeW := max(16, (cols-36)/2)
-		spanW := max(14, cols-36-typeW)
+		rem := max(16, cols-40)
+		typeW := rem / 2
+		spanW := rem - typeW
 		lines = append(lines, fmt.Sprintf("%s  %6s %-10s %-16s %-*s %s%s",
 			dim, "COUNT", "ENV", "SERVICE", typeW, "EXCEPTION", "SPAN", reset))
 		listRows--
@@ -383,7 +384,7 @@ func renderExplorer(
 
 	case levelTraceList:
 		f := filterTraces(traceList, query)
-		opW := max(18, cols-34)
+		opW := max(14, cols-36)
 		lines = append(lines, fmt.Sprintf("%s  %9s %-6s %-*s %s%s",
 			dim, "DURATION", "STATUS", opW, "OPERATION", "TRACE ID", reset))
 		listRows--
@@ -412,7 +413,7 @@ func renderExplorer(
 				maxDur = 1
 			}
 			barW := min(22, max(10, cols/4))
-			nameW := max(16, cols-barW-28)
+			nameW := max(14, cols-barW-30)
 			lines = append(lines, fmt.Sprintf("%s  %-*s %-*s %9s %s%s",
 				dim, nameW, "SPAN", barW, "TIMING", "DURATION", "SERVICE", reset))
 			listRows--
@@ -447,7 +448,7 @@ func renderExplorer(
 			jlines = append(jlines[:limit-1], "  …")
 		}
 		for _, jl := range jlines {
-			lines = append(lines, dim+truncRight(jl, cols)+reset)
+			lines = append(lines, dim+truncRight(jl, cols-1)+reset)
 		}
 	}
 
