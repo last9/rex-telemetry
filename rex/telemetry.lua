@@ -80,6 +80,54 @@ function M.query_promql(opts)
   }
 end
 
+function M.inspect_mcp_trace(opts)
+  local repo_dir, bin = resolve_paths(opts)
+  local trace_id = rex.ui.input{
+    title = "Last9 MCP: Open Live Trace Waterfall",
+    placeholder = "32-char hex trace_id",
+    confirm = "Open Trace",
+  }
+  if trace_id == nil or trace_id == "" then return end
+
+  rex.session.new_split{
+    direction = "horizontal",
+    side = "after",
+    ratio = 0.5,
+    focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      options = {
+        cwd = repo_dir,
+        command = { bin, "mcp", "trace", trace_id },
+      },
+    },
+  }
+end
+
+function M.inspect_mcp_profile(opts)
+  local repo_dir, bin = resolve_paths(opts)
+  local svc = rex.ui.input{
+    title = "Last9 MCP: Open Live Continuous Profile",
+    placeholder = "service_name",
+    confirm = "Open Profile",
+  }
+  if svc == nil or svc == "" then return end
+
+  rex.session.new_split{
+    direction = "horizontal",
+    side = "after",
+    ratio = 0.5,
+    focus = true,
+    layout = rex.layout.block{
+      flavor = "com.superlogical.terminal.shell",
+      options = {
+        cwd = repo_dir,
+        command = { bin, "mcp", "profile", svc, "cpu" },
+      },
+    },
+  }
+end
+
 function M.setup(opts)
   opts = opts or {}
   local key = opts.key or "alt+cmd+t"
@@ -94,6 +142,18 @@ function M.setup(opts)
     name = "telemetry_open_floating",
     title = "Telemetry: View Selected File in Floating Layer",
     run = function() M.open_selected(opts, true) end,
+  }
+
+  rex.action{
+    name = "telemetry_mcp_trace",
+    title = "Telemetry: Open Live Last9 Trace (MCP)…",
+    run = function() M.inspect_mcp_trace(opts) end,
+  }
+
+  rex.action{
+    name = "telemetry_mcp_profile",
+    title = "Telemetry: Open Live Last9 Profile (MCP)…",
+    run = function() M.inspect_mcp_profile(opts) end,
   }
 
   rex.action{

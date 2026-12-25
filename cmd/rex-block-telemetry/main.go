@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/last9/rex-telemetry/pkg/last9"
+	"github.com/last9/rex-telemetry/pkg/mcp"
+	"github.com/last9/rex-telemetry/pkg/model"
 	"github.com/last9/rex-telemetry/pkg/parsers"
 	"github.com/last9/rex-telemetry/pkg/rpc"
 	"github.com/last9/rex-telemetry/pkg/ui"
@@ -56,15 +58,28 @@ func loadFile(path string) (*rpc.BlockState, error) {
 	return state, nil
 }
 
+func runInteractiveWithRPC(state *rpc.BlockState) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = rpc.ServeSocket(ctx, rpc.DefaultSocketPath, state) }()
+	if err := ui.RunInteractive(state); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
 func usage() {
 	bin := filepath.Base(os.Args[0])
 	fmt.Fprintf(os.Stderr, `Usage:
   %s inspect <file.otlp.json | file.jsonl | file.pprof>
   %s view    <file.otlp.json | file.jsonl | file.pprof>
+  %s mcp overview
+  %s mcp profile <service> [cpu|alloc|wall]
+  %s mcp trace   <trace_id>
   %s selected
   %s context
   %s promql  <promql-expression>
-`, bin, bin, bin, bin, bin)
+`, bin, bin, bin, bin, bin, bin, bin, bin)
 }
 
 func main() {
@@ -102,12 +117,73 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		go func() { _ = rpc.ServeSocket(ctx, rpc.DefaultSocketPath, state) }()
-		if err := ui.RunInteractive(state); err != nil {
+		runInteractiveWithRPC(state)
+
+	case "mcp":
+		if len(os.Args) < 3 {
+			usage()
+			os.Exit(2)
+		}
+		client, err := mcp.NewFromEnv()
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
+		}
+		switch os.Args[2] {
+		case "overview":
+			text, err := client.WorkspaceOverview(context.Background())
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Println(text)
+		case "profile":
+			if len(os.Args) < 4 {
+				usage()
+				os.Exit(2)
+			}
+			svc := os.Args[3]
+			ptype := "cpu"
+			if len(os.Args) >= 5 {
+				ptype = os.Args[4]
+			}
+			pd, err := client.TopFunctions(context.Background(), svc, ptype, 60)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			state := &rpc.BlockState{
+				Flavor:      "io.last9.telemetry.explorer",
+				View:        "profile",
+				Source:      fmt.Sprintf("last9-mcp://profile/%s/%s", svc, ptype),
+				Service:     svc,
+				ProfileData: pd,
+			}
+			if len(pd.NodesByType) > 0 {
+				state.Profile = pd.NodesByType[pd.ActiveType]
+			}
+			runInteractiveWithRPC(state)
+		case "trace":
+			if len(os.Args) < 4 {
+				usage()
+				os.Exit(2)
+			}
+			tr, err := client.TraceWaterfall(context.Background(), os.Args[3])
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			state := &rpc.BlockState{
+				Flavor:  "io.last9.telemetry.explorer",
+				View:    "traces",
+				Source:  fmt.Sprintf("last9-mcp://trace/%s", tr.TraceID),
+				Service: tr.Service,
+				Traces:  []model.Trace{*tr},
+			}
+			runInteractiveWithRPC(state)
+		default:
+			usage()
+			os.Exit(2)
 		}
 
 	case "selected", "context":
