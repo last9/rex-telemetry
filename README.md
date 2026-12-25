@@ -64,23 +64,45 @@ While `make view` is running, query the live highlighted span, log row, or pprof
 
 ### Live Last9 MCP Mode
 
-Point `rex-telemetry` at your Last9 MCP endpoint to render live traces and continuous profiles in the same interactive viewer:
+`rex-telemetry` speaks MCP JSON-RPC 2.0 over Streamable HTTP (JSON and SSE) so you can inspect live Last9 production traces and continuous profiles in the same interactive viewer:
 
 ```bash
+make build
 export LAST9_MCP_URL="https://<your-last9-mcp-endpoint>"
 export LAST9_MCP_TOKEN="<your-token>"
 
+# 1. Verify connectivity and list active environments / firing alerts
 ./rex-block-telemetry mcp overview
+
+# 2. Open an interactive waterfall for a live trace (j/k, i inspector, q quit)
 ./rex-block-telemetry mcp trace <32-char-trace-id>
+
+# 3. Open an interactive continuous profile for a service (cpu | alloc | wall)
 ./rex-block-telemetry mcp profile <service-name> cpu
 ```
 
-To open the currently selected file in Rex's `com.superlogical.fs.browser` with `Option+Cmd+T`, load `rex/telemetry.lua` from `~/.config/rex/init.lua`:
+While a live MCP trace or profile is open, any coding agent in an adjacent Rex pane can query whatever span or function you currently have highlighted:
+
+```bash
+./rex-block-telemetry selected
+./rex-block-telemetry context
+```
+
+### Rex `1.1.0-preview.4` Command Palette Integration
+
+Load `rex/telemetry.lua` from `~/.config/rex/init.lua` and run `rex config reload`:
 
 ```lua
 local tel = dofile("/path/to/rex-telemetry/rex/telemetry.lua")
 tel.setup({ repo_dir = "/path/to/rex-telemetry", bin = "/path/to/rex-telemetry/rex-block-telemetry" })
 ```
+
+This binds **`Option+Cmd+T`** (open the file selected in `com.superlogical.fs.browser`) and registers five Command Palette actions:
+- `Telemetry: View Selected File in Split`
+- `Telemetry: View Selected File in Floating Layer`
+- `Telemetry: Open Live Last9 Trace (MCP)…`
+- `Telemetry: Open Live Last9 Profile (MCP)…`
+- `Telemetry: Run Live PromQL Query…`
 
 ## Project Layout
 
@@ -97,11 +119,12 @@ rex-telemetry/
 ├── pkg/
 │   ├── model/                  # Span, Trace, LogRow, ProfileNode, Selection, Context
 │   ├── parsers/                # Stdlib OTLP JSON, JSONL, and protobuf/gzip pprof decoders
-│   ├── last9/                  # Live Last9 / PromQL client (MCP transport next)
+│   ├── mcp/                    # Stdlib MCP Streamable HTTP client + Last9 MCP mappers
+│   ├── last9/                  # Live Prometheus / Last9 PromQL HTTP client
 │   ├── rpc/                    # BlockState methods + local Unix socket RPC
 │   └── ui/                     # Thin interactive viewer (swapped for Block SDK on release)
 ├── rex/
-│   └── telemetry.lua           # Rex 1.1.0-preview.4 bridge for com.superlogical.fs.browser
+│   └── telemetry.lua           # Rex 1.1.0-preview.4 bridge for fs.browser and MCP actions
 ├── testdata/
 │   └── sample.otlp.json        # Sample OTLP trace fixture
 └── cmd/
