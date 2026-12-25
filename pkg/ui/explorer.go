@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/last9/rex-telemetry/pkg/mcp"
@@ -223,10 +225,16 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 	}()
 
 	focusCh := state.RegisterFocusConsumer()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+
 	for {
 		draw()
 		var b []byte
 		select {
+		case <-sigCh:
+			return nil
 		case cmd := <-focusCh:
 			if !cmd.Deadline.IsZero() && time.Now().After(cmd.Deadline) {
 				if cmd.Reply != nil {
@@ -292,6 +300,8 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 
 		if filterMode {
 			switch {
+			case b[0] == 3: // Ctrl-C always exits cleanly
+				return nil
 			case b[0] == 27: // Esc
 				filterMode = false
 			case b[0] == '\r' || b[0] == '\n':
