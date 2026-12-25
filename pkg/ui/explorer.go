@@ -336,6 +336,22 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			} else {
 				cursor = clampIdx(cursor-1, currentCount(level, services, exceptions, traceList, query))
 			}
+		case b[0] == 4 || (n >= 4 && b[0] == 27 && b[1] == '[' && b[2] == '6' && b[3] == '~'): // Ctrl-D or PageDown
+			if level == levelWaterfall {
+				if activeTrace != nil {
+					spanCursor = clampIdx(spanCursor+8, len(activeTrace.Spans))
+				}
+			} else {
+				cursor = clampIdx(cursor+8, currentCount(level, services, exceptions, traceList, query))
+			}
+		case b[0] == 21 || (n >= 4 && b[0] == 27 && b[1] == '[' && b[2] == '5' && b[3] == '~'): // Ctrl-U or PageUp
+			if level == levelWaterfall {
+				if activeTrace != nil {
+					spanCursor = clampIdx(spanCursor-8, len(activeTrace.Spans))
+				}
+			} else {
+				cursor = clampIdx(cursor-8, currentCount(level, services, exceptions, traceList, query))
+			}
 		case b[0] == 'g':
 			if level == levelWaterfall {
 				spanCursor = 0
@@ -368,7 +384,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 					_ = loadWaterfall(context.Background(), f[cursor].TraceID, "", levelTraceList)
 				}
 			}
-		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || b[0] == 27 || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
+		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || (n == 1 && b[0] == 27) || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
 			switch level {
 			case levelWaterfall:
 				if waterfallBack == levelTraceList && len(traceList) > 0 {
@@ -438,13 +454,14 @@ func renderExplorer(
 	}
 	crumb := ""
 	if level == levelTraceList {
-		crumb = fmt.Sprintf("  %s› %s › Traces%s", yellow, activeService, reset)
+		f := filterTraces(traceList, query)
+		crumb = fmt.Sprintf("  %s› %s › Traces (%d/%d)%s", yellow, activeService, min(cursor+1, len(f)), len(f), reset)
 	} else if level == levelWaterfall && activeTrace != nil {
 		svcLabel := activeTrace.Service
 		if svcLabel == "" {
 			svcLabel = activeService
 		}
-		crumb = fmt.Sprintf("  %s› %s › %s%s", yellow, svcLabel, truncRight(activeTrace.TraceID, 12), reset)
+		crumb = fmt.Sprintf("  %s› %s › %s (%d/%d spans)%s", yellow, svcLabel, truncRight(activeTrace.TraceID, 12), min(spanCursor+1, len(activeTrace.Spans)), len(activeTrace.Spans), reset)
 	}
 	header := fmt.Sprintf("%s%sLAST9 EXPLORER%s  %s  %s%s", bold, white, reset, tab1, tab2, crumb)
 	if query != "" {
