@@ -74,7 +74,14 @@ function M.query_promql(opts)
       flavor = "com.superlogical.terminal.shell",
       options = {
         cwd = repo_dir,
-        command = { "sh", "-c", bin .. " promql " .. string.format("%q", expr) .. "; echo ''; read -n 1 -s -r -p 'Press any key to close...'" },
+        command = {
+          "sh",
+          "-c",
+          [["$1" promql "$2"; echo ""; read -n 1 -s -r -p "Press any key to close..."]],
+          "_",
+          bin,
+          expr,
+        },
       },
     },
   }
@@ -145,7 +152,10 @@ function M.open_explorer(opts)
   }
 end
 
-local function find_adjacent_terminal(session_id, current_block_id)
+local function pick_target_terminal(session_id, current_block_id, opts)
+  if opts ~= nil and opts.agent_block ~= nil and opts.agent_block ~= "" then
+    return opts.agent_block
+  end
   local args = {}
   if session_id ~= nil then args.session_id = session_id end
   local view, verr = rex.session.view(args)
@@ -153,10 +163,31 @@ local function find_adjacent_terminal(session_id, current_block_id)
   if verr ~= nil or lerr ~= nil or view == nil or list == nil or list.blocks == nil then
     return nil
   end
+  local candidates = {}
   for _, b in ipairs(list.blocks) do
     if b.window_id == view.active_window_id and b.block_id ~= current_block_id and b.creator_name == "com.superlogical.terminal" then
-      return b.block_id
+      table.insert(candidates, b)
     end
+  end
+  if #candidates == 1 then
+    return candidates[1].block_id
+  end
+  if #candidates > 1 then
+    local items = {}
+    for _, b in ipairs(candidates) do
+      local title = b.label or b.block_id
+      table.insert(items, {
+        id = b.block_id,
+        title = title,
+        subtitle = b.block_id,
+        icon = "terminal",
+      })
+    end
+    return rex.ui.pick{
+      title = "Send Selected Telemetry To Pane",
+      placeholder = "Choose target agent pane",
+      items = items,
+    }
   end
   return nil
 end
@@ -171,24 +202,19 @@ function M.send_selected_to_agent(ctx, opts)
   text = text:gsub("^%s+", ""):gsub("%s+$", "")
   if text == "" then return end
 
-  local target = find_adjacent_terminal(ctx and ctx.session_id, ctx and ctx.block_id)
+  local target = pick_target_terminal(ctx and ctx.session_id, ctx and ctx.block_id, opts)
   if target == nil then
-    local split, serr = rex.session.new_split{
-      direction = "horizontal",
-      side = "after",
-      ratio = 0.5,
-      focus = true,
-      layout = rex.layout.block{ flavor = "com.superlogical.terminal.shell" },
-    }
-    if serr ~= nil or split == nil then return end
-    target = split.block_ids[1]
+    return
   end
 
   local prompt = "Investigate this telemetry item selected in rex-telemetry:\n" .. text
-  rex.block.call("com.superlogical.terminal", "input", {
+  local _, ierr = rex.block.call("com.superlogical.terminal", "input", {
     block_id = target,
     parts = { { paste = prompt } },
   })
+  if ierr ~= nil then
+    return
+  end
   rex.session.focus_block{ block_id = target }
 end
 

@@ -263,18 +263,16 @@ func render(state *rpc.BlockState, showInspector, filterMode bool, filterInput s
 
 	switch ctx.View {
 	case "traces":
-		if len(state.Traces) > 0 {
-			tr := state.Traces[state.SelectedIdx]
+		if tr, spanIdx := state.ActiveTrace(); tr != nil {
 			maxDur := tr.DurationMS
 			if maxDur <= 0 {
 				maxDur = 1
 			}
 			barW := min(24, max(10, cols/4))
-			nameW := max(16, cols-barW-28)
-			for i, sp := range tr.Spans {
-				if i >= listRows {
-					break
-				}
+			nameW := max(14, cols-barW-30)
+			start := windowStart(spanIdx, len(tr.Spans), listRows)
+			for i := start; i < len(tr.Spans) && i < start+listRows; i++ {
+				sp := tr.Spans[i]
 				barLen := max(1, int((sp.DurationMS/maxDur)*float64(barW)))
 				col := cyan
 				if sp.Status == "ERROR" {
@@ -282,7 +280,7 @@ func render(state *rpc.BlockState, showInspector, filterMode bool, filterInput s
 				}
 				bar := col + strings.Repeat("█", barLen) + gray + strings.Repeat("░", barW-barLen) + reset
 				prefix, bg := "  ", ""
-				if i == state.SelectedSpan {
+				if i == spanIdx {
 					prefix, bg = "▸ ", bgSel
 				}
 				lines = append(lines, fmt.Sprintf("%s%s%-*s %s %s%7.1fms%s %s%s%s",

@@ -89,3 +89,18 @@ func TestMCPTopFunctionsAndTraceWaterfall(t *testing.T) {
 		t.Fatalf("unexpected trace: %+v", tr)
 	}
 }
+
+func TestMCPMismatchedIDRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		// Stream contains only a notification and a response for a different ID (999)
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"))
+		_, _ = w.Write([]byte("data: {\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\n\n"))
+	}))
+	defer srv.Close()
+
+	c := &Client{Endpoint: srv.URL, HTTPClient: srv.Client()}
+	if err := c.Initialize(context.Background()); err == nil {
+		t.Fatalf("expected error on mismatched SSE response ID, got nil")
+	}
+}

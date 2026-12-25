@@ -9,20 +9,43 @@ import (
 	"github.com/last9/rex-telemetry/pkg/model"
 )
 
+// FocusResult is sent back to the RPC caller after the explorer applies or rejects a FocusCommand.
+type FocusResult struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+}
+
 // FocusCommand asks a live explorer pane to navigate to a view, service, trace, or span.
 type FocusCommand struct {
-	View    string `json:"view,omitempty"`    // services | exceptions
-	Service string `json:"service,omitempty"` // drill into this service's traces
-	TraceID string `json:"trace_id,omitempty"`
-	SpanID  string `json:"span_id,omitempty"`
+	View    string           `json:"view,omitempty"`    // services | exceptions
+	Service string           `json:"service,omitempty"` // drill into this service's traces
+	TraceID string           `json:"trace_id,omitempty"`
+	SpanID  string           `json:"span_id,omitempty"`
+	Reply   chan FocusResult `json:"-"`
+}
+
+// Snapshot holds a complete view update published atomically under BlockState's mutex.
+type Snapshot struct {
+	View         string
+	Source       string
+	Service      string
+	Query        string
+	Traces       []model.Trace
+	Logs         []model.LogRow
+	Profile      []model.ProfileNode
+	ProfileData  *model.ProfileData
+	Services     []model.ServiceRow
+	Exceptions   []model.ExceptionRow
+	SelectedIdx  int
+	SelectedSpan int
 }
 
 // BlockState holds one running block's live telemetry data and cursor selection.
-// Both the UI renderer and Rex Block API methods read/write this struct.
+// Both the UI renderer and Rex Block API methods read/write this struct under mu.
 type BlockState struct {
 	mu           sync.RWMutex
 	Flavor       string
-	View         string // traces | logs | metrics | profile
+	View         string // traces | logs | metrics | profile | services | exceptions
 	Source       string
 	Service      string
 	Query        string
@@ -38,8 +61,26 @@ type BlockState struct {
 	focusCh      chan FocusCommand
 }
 
-// FocusCh returns the channel receiving agent-driven focus commands.
-func (s *BlockState) FocusCh() <-chan FocusCommand {
+// PublishSnapshot atomically replaces view state under the mutex, clearing stale fields from prior views.
+func (s *BlockState) PublishSnapshot(snap Snapshot) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.View = snap.View
+	s.Source = snap.Source
+	s.Service = snap.Service
+	s.Query = snap.Query
+	s.Traces = snap.Traces
+	s.Logs = snap.Logs
+	s.Profile = snap.Profile
+	s.ProfileData = snap.ProfileData
+	s.Services = snap.Services
+	s.Exceptions = snap.Exceptions
+	s.SelectedIdx = snap.SelectedIdx
+	s.SelectedSpan = snap.SelectedSpan
+}
+
+// RegisterFocusConsumer enables focus RPCs and returns the channel for the explorer loop.
+func (s *BlockState) RegisterFocusConsumer() <-chan FocusCommand {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.focusCh == nil {
@@ -48,17 +89,25 @@ func (s *BlockState) FocusCh() <-chan FocusCommand {
 	return s.focusCh
 }
 
-// RequestFocus queues a navigation command for the live explorer UI.
-func (s *BlockState) RequestFocus(cmd FocusCommand) {
-	s.mu.Lock()
-	if s.focusCh == nil {
-		s.focusCh = make(chan FocusCommand, 8)
+// RequestFocus queues a FocusCommand only if an explorer consumer is registered and the queue has room.
+func (s *BlockState) RequestFocus(cmd FocusCommand) error {
+	if cmd.View != "" && cmd.View != "services" && cmd.View != "exceptions" {
+		return fmt.Errorf("invalid focus view %q (expected services or exceptions)", cmd.View)
 	}
+	if cmd.View == "" && cmd.Service == "" && cmd.TraceID == "" {
+		return fmt.Errorf("focus requires at least one of view, service, or trace_id")
+	}
+	s.mu.RLock()
 	ch := s.focusCh
-	s.mu.Unlock()
+	s.mu.RUnlock()
+	if ch == nil {
+		return fmt.Errorf("focus is only supported in explore mode")
+	}
 	select {
 	case ch <- cmd:
+		return nil
 	default:
+		return fmt.Errorf("focus command queue is full")
 	}
 }
 
@@ -141,6 +190,17 @@ func (s *BlockState) ActiveSampleType() *model.ProfileSampleType {
 	}
 	st := s.ProfileData.SampleTypes[s.ProfileData.ActiveType]
 	return &st
+}
+
+// ActiveTrace returns a copy of the currently selected trace and active span index.
+func (s *BlockState) ActiveTrace() (*model.Trace, int) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.SelectedIdx < 0 || s.SelectedIdx >= len(s.Traces) {
+		return nil, 0
+	}
+	tr := s.Traces[s.SelectedIdx]
+	return &tr, s.SelectedSpan
 }
 
 // Selection implements io.last9.telemetry.selection.
@@ -232,6 +292,10 @@ func (s *BlockState) Context() model.Context {
 	sampleType := ""
 	sortBy := s.SortBy
 	switch s.View {
+	case "traces":
+		if s.SelectedIdx >= 0 && s.SelectedIdx < len(s.Traces) && s.SelectedSpan >= 0 {
+			count = len(s.Traces[s.SelectedIdx].Spans)
+		}
 	case "logs":
 		count = len(s.filteredLogsLocked())
 	case "profile":

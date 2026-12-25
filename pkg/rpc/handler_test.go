@@ -1,9 +1,14 @@
 package rpc
 
 import (
+	"context"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/last9/rex-telemetry/pkg/model"
 	"github.com/last9/rex-telemetry/pkg/parsers"
 )
 
@@ -93,4 +98,73 @@ func TestJSONLFilterAndSanitize(t *testing.T) {
 	if strings.ContainsRune(sel.Log.Message, '\x1b') {
 		t.Fatalf("escape sequence was not sanitized: %q", sel.Log.Message)
 	}
+}
+
+func TestFocusRejectsUnsupportedAndFullQueue(t *testing.T) {
+	st := &BlockState{View: "profile"}
+	if err := st.RequestFocus(FocusCommand{View: "services"}); err == nil {
+		t.Fatalf("expected error when no focus consumer is registered")
+	}
+	_ = st.RegisterFocusConsumer()
+	if err := st.RequestFocus(FocusCommand{View: "bogus"}); err == nil {
+		t.Fatalf("expected error on invalid view")
+	}
+	for i := 0; i < 8; i++ {
+		if err := st.RequestFocus(FocusCommand{View: "services"}); err != nil {
+			t.Fatalf("unexpected error on slot %d: %v", i, err)
+		}
+	}
+	if err := st.RequestFocus(FocusCommand{View: "services"}); err == nil {
+		t.Fatalf("expected full-queue error on 9th command")
+	}
+}
+
+func TestPublishSnapshotRaceFreeAndSpanCount(t *testing.T) {
+	spans := make([]model.Span, 60)
+	for i := range spans {
+		spans[i] = model.Span{TraceID: "t1", SpanID: "s", Name: "op"}
+	}
+	st := &BlockState{Flavor: "io.last9.telemetry.explorer"}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			st.PublishSnapshot(Snapshot{
+				View:         "traces",
+				Source:       "last9-mcp://trace/t1",
+				Traces:       []model.Trace{{TraceID: "t1", Spans: spans}},
+				SelectedIdx:  0,
+				SelectedSpan: 59,
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			_ = st.Selection()
+			_ = st.Context()
+		}
+	}()
+	wg.Wait()
+	if got := st.Context().RowCount; got != 60 {
+		t.Fatalf("expected RowCount 60 spans, got %d", got)
+	}
+}
+
+func TestSocketRefusesClobberingLiveViewer(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "viewer.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st := &BlockState{View: "services"}
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- ServeSocket(ctx, sock, st) }()
+	time.Sleep(50 * time.Millisecond)
+
+	if err := ServeSocket(ctx, sock, st); err == nil {
+		t.Fatalf("expected second ServeSocket on active path to fail instead of unlinking")
+	}
+	cancel()
+	<-errCh
 }

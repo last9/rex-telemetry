@@ -88,3 +88,24 @@ func TestParsePprofGzipped(t *testing.T) {
 		t.Fatalf("expected callee db.QueryInventory, got %+v", nodes[1].Callees)
 	}
 }
+
+func TestParsePprofTruncatedErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  []byte
+	}{
+		// Truncated packed location_id varint (0x80 continuation bit with no next byte)
+		{name: "packed_varint", raw: appendBytesField(nil, 2, appendBytesField(nil, 1, []byte{0x80}))},
+		// Declared length exceeds remaining bytes inside Location.line
+		{name: "nested_slice", raw: appendBytesField(nil, 4, []byte{(4 << 3) | 2, 0x20, 0x01})},
+		// Truncated 64-bit wire field
+		{name: "fixed64", raw: []byte{(9 << 3) | 1, 0x01, 0x02}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParsePprofFull(bytes.NewReader(tc.raw)); err == nil {
+				t.Fatalf("expected parse error for %s, got nil", tc.name)
+			}
+		})
+	}
+}

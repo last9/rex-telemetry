@@ -61,10 +61,19 @@ func loadFile(path string) (*rpc.BlockState, error) {
 	return state, nil
 }
 
+func startSocketOrWarn(ctx context.Context, state *rpc.BlockState) {
+	sock := rpc.InstanceSocketPath()
+	go func() {
+		if err := rpc.ServeSocket(ctx, sock, state); err != nil {
+			fmt.Fprintf(os.Stderr, "rex-telemetry socket warning: %v\n", err)
+		}
+	}()
+}
+
 func runInteractiveWithRPC(state *rpc.BlockState) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() { _ = rpc.ServeSocket(ctx, rpc.DefaultSocketPath, state) }()
+	startSocketOrWarn(ctx, state)
 	if err := ui.RunInteractive(state); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -186,7 +195,7 @@ func main() {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go func() { _ = rpc.ServeSocket(ctx, rpc.DefaultSocketPath, state) }()
+		startSocketOrWarn(ctx, state)
 		if err := ui.RunExplorer(client, state); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -308,7 +317,15 @@ func main() {
 		}
 
 	case "selected", "context":
-		raw, err := rpc.QuerySocket(rpc.DefaultSocketPath, os.Args[1])
+		fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+		sockFlag := fs.String("socket", "", "explicit rex-telemetry socket path")
+		_ = fs.Parse(os.Args[2:])
+		sock, err := rpc.ResolveClientSocket(*sockFlag)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		raw, err := rpc.QuerySocket(sock, os.Args[1])
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -324,6 +341,7 @@ func main() {
 
 	case "focus":
 		fs := flag.NewFlagSet("focus", flag.ExitOnError)
+		sockFlag := fs.String("socket", "", "explicit rex-telemetry socket path")
 		view := fs.String("view", "", "switch top-level view: services | exceptions")
 		svc := fs.String("service", "", "drill into live traces for service")
 		traceID := fs.String("trace", "", "open live trace waterfall by trace_id")
@@ -333,7 +351,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, "provide at least one of --service, --trace, or --view")
 			os.Exit(2)
 		}
-		raw, err := rpc.CallSocket(rpc.DefaultSocketPath, rpc.Request{
+		sock, err := rpc.ResolveClientSocket(*sockFlag)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		raw, err := rpc.CallSocket(sock, rpc.Request{
 			Method:  "focus",
 			View:    *view,
 			Service: *svc,
@@ -344,11 +367,14 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		var v any
-		if json.Unmarshal(raw, &v) == nil {
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) == nil {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
-			_ = enc.Encode(v)
+			_ = enc.Encode(parsed)
+			if ok, exists := parsed["ok"].(bool); exists && !ok {
+				os.Exit(1)
+			}
 		} else {
 			fmt.Print(string(raw))
 		}

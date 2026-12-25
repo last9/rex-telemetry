@@ -96,13 +96,19 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 			}
 			pos += vn
 		case 1:
+			if pos+8 > len(raw) {
+				return nil, fmt.Errorf("truncated 64-bit field at %d", pos)
+			}
 			pos += 8
 		case 5:
+			if pos+4 > len(raw) {
+				return nil, fmt.Errorf("truncated 32-bit field at %d", pos)
+			}
 			pos += 4
 		case 2:
 			l, ln := binary.Uvarint(raw[pos:])
-			if ln <= 0 || pos+ln+int(l) > len(raw) {
-				return nil, fmt.Errorf("invalid length-delimited field at %d", pos)
+			if ln <= 0 || l > uint64(len(raw)-(pos+ln)) {
+				return nil, fmt.Errorf("truncated length-delimited field at %d", pos)
 			}
 			pos += ln
 			sub := raw[pos : pos+int(l)]
@@ -115,12 +121,15 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 				for vp < len(sub) {
 					vtag, vn := binary.Uvarint(sub[vp:])
 					if vn <= 0 {
-						break
+						return nil, fmt.Errorf("truncated ValueType tag")
 					}
 					vp += vn
 					vf, vw := vtag>>3, vtag&7
 					if vw == 0 {
 						val, valn := binary.Uvarint(sub[vp:])
+						if valn <= 0 {
+							return nil, fmt.Errorf("truncated ValueType varint")
+						}
 						vp += valn
 						if vf == 1 {
 							vt.typeIdx = int64(val)
@@ -128,7 +137,11 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 							vt.unitIdx = int64(val)
 						}
 					} else {
-						vp = skipField(sub, vp, vw)
+						next, err := skipFieldChecked(sub, vp, vw)
+						if err != nil {
+							return nil, err
+						}
+						vp = next
 					}
 				}
 				sampleTypes = append(sampleTypes, vt)
@@ -139,38 +152,60 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 				for sp < len(sub) {
 					st, sn := binary.Uvarint(sub[sp:])
 					if sn <= 0 {
-						break
+						return nil, fmt.Errorf("truncated Sample tag")
 					}
 					sp += sn
 					sf, sw := st>>3, st&7
 					if sf == 1 && sw == 0 {
 						v, vn := binary.Uvarint(sub[sp:])
+						if vn <= 0 {
+							return nil, fmt.Errorf("truncated Sample location_id")
+						}
 						sp += vn
 						s.locIDs = append(s.locIDs, v)
 					} else if sf == 1 && sw == 2 {
 						pl, pln := binary.Uvarint(sub[sp:])
+						if pln <= 0 || pl > uint64(len(sub)-(sp+pln)) {
+							return nil, fmt.Errorf("truncated packed Sample location_id")
+						}
 						sp += pln
 						end := sp + int(pl)
 						for sp < end {
-							v, vn := binary.Uvarint(sub[sp:])
+							v, vn := binary.Uvarint(sub[sp:end])
+							if vn <= 0 {
+								return nil, fmt.Errorf("truncated varint in packed location_id")
+							}
 							sp += vn
 							s.locIDs = append(s.locIDs, v)
 						}
 					} else if sf == 2 && sw == 0 {
 						v, vn := binary.Uvarint(sub[sp:])
+						if vn <= 0 {
+							return nil, fmt.Errorf("truncated Sample value")
+						}
 						sp += vn
 						s.values = append(s.values, int64(v))
 					} else if sf == 2 && sw == 2 {
 						pl, pln := binary.Uvarint(sub[sp:])
+						if pln <= 0 || pl > uint64(len(sub)-(sp+pln)) {
+							return nil, fmt.Errorf("truncated packed Sample value")
+						}
 						sp += pln
 						end := sp + int(pl)
 						for sp < end {
-							v, vn := binary.Uvarint(sub[sp:])
+							v, vn := binary.Uvarint(sub[sp:end])
+							if vn <= 0 {
+								return nil, fmt.Errorf("truncated varint in packed value")
+							}
 							sp += vn
 							s.values = append(s.values, int64(v))
 						}
 					} else {
-						sp = skipField(sub, sp, sw)
+						next, err := skipFieldChecked(sub, sp, sw)
+						if err != nil {
+							return nil, err
+						}
+						sp = next
 					}
 				}
 				samples = append(samples, s)
@@ -181,16 +216,22 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 				for lp < len(sub) {
 					lt, ln2 := binary.Uvarint(sub[lp:])
 					if ln2 <= 0 {
-						break
+						return nil, fmt.Errorf("truncated Location tag")
 					}
 					lp += ln2
 					lf, lw := lt>>3, lt&7
 					if lf == 1 && lw == 0 {
 						v, vn := binary.Uvarint(sub[lp:])
+						if vn <= 0 {
+							return nil, fmt.Errorf("truncated Location id")
+						}
 						lp += vn
 						loc.id = v
 					} else if lf == 4 && lw == 2 {
 						ll, lln := binary.Uvarint(sub[lp:])
+						if lln <= 0 || ll > uint64(len(sub)-(lp+lln)) {
+							return nil, fmt.Errorf("truncated Location line message")
+						}
 						lp += lln
 						lsub := sub[lp : lp+int(ll)]
 						lp += int(ll)
@@ -199,25 +240,39 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 						for rp < len(lsub) {
 							rt, rn := binary.Uvarint(lsub[rp:])
 							if rn <= 0 {
-								break
+								return nil, fmt.Errorf("truncated Line tag")
 							}
 							rp += rn
 							rf, rw := rt>>3, rt&7
 							if rf == 1 && rw == 0 {
 								v, vn := binary.Uvarint(lsub[rp:])
+								if vn <= 0 {
+									return nil, fmt.Errorf("truncated Line function_id")
+								}
 								rp += vn
 								rl.funcID = v
 							} else if rf == 2 && rw == 0 {
 								v, vn := binary.Uvarint(lsub[rp:])
+								if vn <= 0 {
+									return nil, fmt.Errorf("truncated Line number")
+								}
 								rp += vn
 								rl.line = int64(v)
 							} else {
-								rp = skipField(lsub, rp, rw)
+								next, err := skipFieldChecked(lsub, rp, rw)
+								if err != nil {
+									return nil, err
+								}
+								rp = next
 							}
 						}
 						loc.lines = append(loc.lines, rl)
 					} else {
-						lp = skipField(sub, lp, lw)
+						next, err := skipFieldChecked(sub, lp, lw)
+						if err != nil {
+							return nil, err
+						}
+						lp = next
 					}
 				}
 				locs[loc.id] = loc
@@ -228,12 +283,15 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 				for fp < len(sub) {
 					ft, fn2 := binary.Uvarint(sub[fp:])
 					if fn2 <= 0 {
-						break
+						return nil, fmt.Errorf("truncated Function tag")
 					}
 					fp += fn2
 					ff, fw := ft>>3, ft&7
 					if fw == 0 {
 						v, vn := binary.Uvarint(sub[fp:])
+						if vn <= 0 {
+							return nil, fmt.Errorf("truncated Function varint")
+						}
 						fp += vn
 						switch ff {
 						case 1:
@@ -246,7 +304,11 @@ func ParsePprofFull(r io.Reader) (*model.ProfileData, error) {
 							fn.startRow = int64(v)
 						}
 					} else {
-						fp = skipField(sub, fp, fw)
+						next, err := skipFieldChecked(sub, fp, fw)
+						if err != nil {
+							return nil, err
+						}
+						fp = next
 					}
 				}
 				funcs[fn.id] = fn
@@ -442,26 +504,32 @@ func topEdges(m map[string]int64, total int64, limit int) []model.CallEdge {
 	return edges
 }
 
-func skipField(b []byte, pos int, wireType uint64) int {
+func skipFieldChecked(b []byte, pos int, wireType uint64) (int, error) {
 	switch wireType {
 	case 0:
 		_, n := binary.Uvarint(b[pos:])
 		if n <= 0 {
-			return len(b)
+			return 0, fmt.Errorf("truncated skipped varint at %d", pos)
 		}
-		return pos + n
+		return pos + n, nil
 	case 1:
-		return pos + 8
+		if pos+8 > len(b) {
+			return 0, fmt.Errorf("truncated skipped 64-bit field at %d", pos)
+		}
+		return pos + 8, nil
 	case 5:
-		return pos + 4
+		if pos+4 > len(b) {
+			return 0, fmt.Errorf("truncated skipped 32-bit field at %d", pos)
+		}
+		return pos + 4, nil
 	case 2:
 		l, n := binary.Uvarint(b[pos:])
-		if n <= 0 {
-			return len(b)
+		if n <= 0 || l > uint64(len(b)-(pos+n)) {
+			return 0, fmt.Errorf("truncated skipped length-delimited field at %d", pos)
 		}
-		return pos + n + int(l)
+		return pos + n + int(l), nil
 	default:
-		return len(b)
+		return 0, fmt.Errorf("unsupported wire type %d at %d", wireType, pos)
 	}
 }
 

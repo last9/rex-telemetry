@@ -240,6 +240,9 @@ func (c *Client) call(ctx context.Context, method string, params any) (json.RawM
 		if err := json.NewDecoder(resp.Body).Decode(&envelope); err != nil {
 			return nil, fmt.Errorf("decode json-rpc: %w", err)
 		}
+		if envelope.ID != id {
+			return nil, fmt.Errorf("json-rpc response id mismatch: got %d, want %d", envelope.ID, id)
+		}
 	}
 
 	if envelope.Error != nil {
@@ -270,8 +273,6 @@ func (c *Client) newHTTPRequest(ctx context.Context, body []byte) (*http.Request
 func parseSSEResponse(r io.Reader, targetID int64) (rpcResponse, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	var last rpcResponse
-	var found bool
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -285,8 +286,6 @@ func parseSSEResponse(r io.Reader, targetID int64) (rpcResponse, error) {
 		if err := json.Unmarshal([]byte(data), &env); err != nil {
 			continue
 		}
-		last = env
-		found = true
 		if env.ID == targetID {
 			return env, nil
 		}
@@ -294,8 +293,5 @@ func parseSSEResponse(r io.Reader, targetID int64) (rpcResponse, error) {
 	if err := sc.Err(); err != nil {
 		return rpcResponse{}, err
 	}
-	if !found {
-		return rpcResponse{}, fmt.Errorf("no json-rpc payload in SSE stream")
-	}
-	return last, nil
+	return rpcResponse{}, fmt.Errorf("no json-rpc response with id %d in SSE stream", targetID)
 }

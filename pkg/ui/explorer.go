@@ -23,8 +23,9 @@ const (
 )
 
 // RunExplorer launches a file-browser-style drill-down explorer over Last9 MCP:
-//   [1] Services / [2] Exceptions  --Enter-->  Service Traces  --Enter-->  Trace Waterfall
-//   Backspace / h navigates back up. Every level updates BlockState for live agent RPC.
+//
+//	[1] Services / [2] Exceptions  --Enter-->  Service Traces  --Enter-->  Trace Waterfall
+//	Backspace / h navigates back up. Every level publishes atomic snapshots to BlockState.
 func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 	raw := exec.Command("stty", "-icanon", "-echo", "min", "1")
 	raw.Stdin = os.Stdin
@@ -41,54 +42,63 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 	fmt.Print("\x1b[?1049h\x1b[?25l")
 
 	var (
-		level         = levelServices
-		prevTop       = levelServices
-		services      []model.ServiceRow
-		exceptions    []model.ExceptionRow
-		traceList     []model.Trace
-		activeTrace   *model.Trace
-		activeService string
-		cursor        = 0
-		spanCursor    = 0
-		query         = ""
-		filterMode    = false
-		showInspector = true
-		statusMsg     = "Loading services from Last9 MCP..."
+		level             = levelServices
+		prevTop           = levelServices
+		waterfallBack     = levelTraceList
+		services          []model.ServiceRow
+		exceptions        []model.ExceptionRow
+		traceList         []model.Trace
+		activeTrace       *model.Trace
+		activeService     string
+		cursor            = 0
+		spanCursor        = 0
+		query             = ""
+		filterMode        = false
+		showInspector     = true
+		statusMsg         = "Loading services from Last9 MCP..."
 	)
 
 	syncRPC := func() {
 		switch level {
 		case levelServices:
 			filtered := filterServices(services, query)
-			state.View = "services"
-			state.Source = "last9-mcp://services"
-			state.Query = query
-			state.Services = filtered
-			state.SelectedIdx = clampIdx(cursor, len(filtered))
+			state.PublishSnapshot(rpc.Snapshot{
+				View:        "services",
+				Source:      "last9-mcp://services",
+				Query:       query,
+				Services:    filtered,
+				SelectedIdx: clampIdx(cursor, len(filtered)),
+			})
 		case levelExceptions:
 			filtered := filterExceptions(exceptions, query)
-			state.View = "exceptions"
-			state.Source = "last9-mcp://exceptions"
-			state.Query = query
-			state.Exceptions = filtered
-			state.SelectedIdx = clampIdx(cursor, len(filtered))
+			state.PublishSnapshot(rpc.Snapshot{
+				View:        "exceptions",
+				Source:      "last9-mcp://exceptions",
+				Query:       query,
+				Exceptions:  filtered,
+				SelectedIdx: clampIdx(cursor, len(filtered)),
+			})
 		case levelTraceList:
 			filtered := filterTraces(traceList, query)
-			state.View = "traces"
-			state.Source = "last9-mcp://traces/" + activeService
-			state.Service = activeService
-			state.Query = query
-			state.Traces = filtered
-			state.SelectedIdx = clampIdx(cursor, len(filtered))
-			state.SelectedSpan = -1
+			state.PublishSnapshot(rpc.Snapshot{
+				View:         "traces",
+				Source:       "last9-mcp://traces/" + activeService,
+				Service:      activeService,
+				Query:        query,
+				Traces:       filtered,
+				SelectedIdx:  clampIdx(cursor, len(filtered)),
+				SelectedSpan: -1,
+			})
 		case levelWaterfall:
-			state.View = "traces"
 			if activeTrace != nil {
-				state.Source = "last9-mcp://trace/" + activeTrace.TraceID
-				state.Service = activeTrace.Service
-				state.Traces = []model.Trace{*activeTrace}
-				state.SelectedIdx = 0
-				state.SelectedSpan = clampIdx(spanCursor, len(activeTrace.Spans))
+				state.PublishSnapshot(rpc.Snapshot{
+					View:         "traces",
+					Source:       "last9-mcp://trace/" + activeTrace.TraceID,
+					Service:      activeTrace.Service,
+					Traces:       []model.Trace{*activeTrace},
+					SelectedIdx:  0,
+					SelectedSpan: clampIdx(spanCursor, len(activeTrace.Spans)),
+				})
 			}
 		}
 	}
@@ -98,74 +108,98 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		renderExplorer(level, services, exceptions, traceList, activeTrace, activeService, cursor, spanCursor, query, filterMode, showInspector, statusMsg, state)
 	}
 
-	loadServices := func() {
+	loadServices := func() error {
 		statusMsg = "Fetching services from Last9 MCP..."
 		draw()
 		rows, err := client.ServiceSummary(context.Background(), 60, 30)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
-			return
+			return err
 		}
 		services = rows
+		level = levelServices
+		prevTop = levelServices
 		cursor = 0
+		query = ""
 		statusMsg = fmt.Sprintf("Loaded %d services (last 60m)", len(rows))
+		return nil
 	}
 
-	loadExceptions := func() {
+	loadExceptions := func() error {
 		statusMsg = "Fetching exceptions from Last9 MCP..."
 		draw()
 		rows, err := client.Exceptions(context.Background(), 60, 30)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
-			return
+			return err
 		}
 		exceptions = rows
+		level = levelExceptions
+		prevTop = levelExceptions
 		cursor = 0
+		query = ""
 		statusMsg = fmt.Sprintf("Loaded %d exceptions (last 60m)", len(rows))
+		return nil
 	}
 
-	loadTraces := func(svc string) {
-		activeService = svc
+	loadTraces := func(svc string) error {
 		statusMsg = fmt.Sprintf("Fetching traces for %s...", svc)
 		draw()
 		rows, err := client.ServiceTraces(context.Background(), svc, 60, 20)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
-			return
+			return err
 		}
+		activeService = svc
 		traceList = rows
 		level = levelTraceList
 		cursor = 0
 		query = ""
 		statusMsg = fmt.Sprintf("Loaded %d traces for %s", len(rows), svc)
+		return nil
 	}
 
-	loadWaterfall := func(traceID, highlightSpanID string) {
+	loadWaterfall := func(traceID, highlightSpanID string, backTo explorerLevel) error {
 		statusMsg = fmt.Sprintf("Fetching waterfall for %s...", truncRight(traceID, 12))
 		draw()
 		tr, err := client.TraceWaterfall(context.Background(), traceID)
 		if err != nil {
 			statusMsg = "Error: " + err.Error()
-			return
+			return err
 		}
-		activeTrace = tr
-		if activeService == "" {
-			activeService = tr.Service
+		if len(tr.Spans) == 0 {
+			err := fmt.Errorf("trace %q has no spans", traceID)
+			statusMsg = "Error: " + err.Error()
+			return err
 		}
-		level = levelWaterfall
-		spanCursor = 0
+		targetSpan := 0
 		if highlightSpanID != "" {
+			found := false
 			for i, sp := range tr.Spans {
 				if sp.SpanID == highlightSpanID {
-					spanCursor = i
+					targetSpan = i
+					found = true
 					break
 				}
 			}
+			if !found {
+				err := fmt.Errorf("span %q not found in trace %q", highlightSpanID, traceID)
+				statusMsg = "Error: " + err.Error()
+				return err
+			}
 		}
+		activeTrace = tr
+		if tr.Service != "" {
+			activeService = tr.Service
+		}
+		waterfallBack = backTo
+		level = levelWaterfall
+		spanCursor = targetSpan
 		statusMsg = fmt.Sprintf("Loaded %d spans (%s)", len(tr.Spans), formatDurationMS(tr.DurationMS))
+		return nil
 	}
 
-	loadServices()
+	_ = loadServices()
 
 	keyCh := make(chan []byte, 16)
 	go func() {
@@ -182,31 +216,51 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		}
 	}()
 
-	focusCh := state.FocusCh()
+	focusCh := state.RegisterFocusConsumer()
 	for {
 		draw()
 		var b []byte
 		select {
 		case cmd := <-focusCh:
 			filterMode = false
-			query = ""
+			var err error
 			switch {
 			case cmd.TraceID != "":
-				loadWaterfall(cmd.TraceID, cmd.SpanID)
-				statusMsg = "Agent focused trace " + truncRight(cmd.TraceID, 12)
+				back := level
+				if back == levelWaterfall {
+					back = waterfallBack
+				}
+				err = loadWaterfall(cmd.TraceID, cmd.SpanID, back)
+				if err == nil {
+					statusMsg = "Agent focused trace " + truncRight(cmd.TraceID, 12)
+				}
 			case cmd.Service != "":
-				loadTraces(cmd.Service)
-				statusMsg = "Agent focused service " + cmd.Service
+				err = loadTraces(cmd.Service)
+				if err == nil {
+					statusMsg = "Agent focused service " + cmd.Service
+				}
 			case cmd.View == "exceptions":
-				level = levelExceptions
-				prevTop = levelExceptions
-				loadExceptions()
-				statusMsg = "Agent focused Exceptions"
+				err = loadExceptions()
+				if err == nil {
+					statusMsg = "Agent focused Exceptions"
+				}
 			case cmd.View == "services":
-				level = levelServices
-				prevTop = levelServices
-				loadServices()
-				statusMsg = "Agent focused Services"
+				err = loadServices()
+				if err == nil {
+					statusMsg = "Agent focused Services"
+				}
+			default:
+				err = fmt.Errorf("unsupported focus command")
+				statusMsg = "Error: " + err.Error()
+			}
+			// Publish updated state before replying so immediate follow-up `selected` sees it.
+			syncRPC()
+			if cmd.Reply != nil {
+				if err != nil {
+					cmd.Reply <- rpc.FocusResult{OK: false, Error: err.Error()}
+				} else {
+					cmd.Reply <- rpc.FocusResult{OK: true}
+				}
 			}
 			continue
 		case k, ok := <-keyCh:
@@ -244,7 +298,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			query = ""
 			cursor = 0
 			if len(services) == 0 {
-				loadServices()
+				_ = loadServices()
 			}
 		case b[0] == '2':
 			level = levelExceptions
@@ -252,7 +306,7 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 			query = ""
 			cursor = 0
 			if len(exceptions) == 0 {
-				loadExceptions()
+				_ = loadExceptions()
 			}
 		case b[0] == 'j' || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'B'):
 			if level == levelWaterfall {
@@ -288,25 +342,34 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 				f := filterServices(services, query)
 				if cursor >= 0 && cursor < len(f) {
 					prevTop = levelServices
-					loadTraces(f[cursor].Service)
+					_ = loadTraces(f[cursor].Service)
 				}
 			case levelExceptions:
 				f := filterExceptions(exceptions, query)
 				if cursor >= 0 && cursor < len(f) {
 					prevTop = levelExceptions
-					loadTraces(f[cursor].ServiceName)
+					_ = loadTraces(f[cursor].ServiceName)
 				}
 			case levelTraceList:
 				f := filterTraces(traceList, query)
 				if cursor >= 0 && cursor < len(f) {
-					loadWaterfall(f[cursor].TraceID, "")
+					_ = loadWaterfall(f[cursor].TraceID, "", levelTraceList)
 				}
 			}
 		case b[0] == 127 || b[0] == 8 || b[0] == 'h' || b[0] == 27 || (n >= 3 && b[0] == 27 && b[1] == '[' && b[2] == 'D'):
 			switch level {
 			case levelWaterfall:
-				level = levelTraceList
-				statusMsg = fmt.Sprintf("%s (%d traces)", activeService, len(traceList))
+				if waterfallBack == levelTraceList && len(traceList) > 0 {
+					level = levelTraceList
+					statusMsg = fmt.Sprintf("%s (%d traces)", activeService, len(traceList))
+				} else {
+					level = waterfallBack
+					if level == levelTraceList {
+						level = prevTop
+					}
+					query = ""
+					cursor = 0
+				}
 			case levelTraceList:
 				level = prevTop
 				query = ""
@@ -320,14 +383,14 @@ func RunExplorer(client *mcp.Client, state *rpc.BlockState) error {
 		case b[0] == 'r':
 			switch level {
 			case levelServices:
-				loadServices()
+				_ = loadServices()
 			case levelExceptions:
-				loadExceptions()
+				_ = loadExceptions()
 			case levelTraceList:
-				loadTraces(activeService)
+				_ = loadTraces(activeService)
 			case levelWaterfall:
 				if activeTrace != nil {
-					loadWaterfall(activeTrace.TraceID, "")
+					_ = loadWaterfall(activeTrace.TraceID, "", waterfallBack)
 				}
 			}
 		case b[0] == 'i':
@@ -365,7 +428,11 @@ func renderExplorer(
 	if level == levelTraceList {
 		crumb = fmt.Sprintf("  %s› %s › Traces%s", yellow, activeService, reset)
 	} else if level == levelWaterfall && activeTrace != nil {
-		crumb = fmt.Sprintf("  %s› %s › %s%s", yellow, activeService, truncRight(activeTrace.TraceID, 12), reset)
+		svcLabel := activeTrace.Service
+		if svcLabel == "" {
+			svcLabel = activeService
+		}
+		crumb = fmt.Sprintf("  %s› %s › %s%s", yellow, svcLabel, truncRight(activeTrace.TraceID, 12), reset)
 	}
 	header := fmt.Sprintf("%s%sLAST9 EXPLORER%s  %s  %s%s", bold, white, reset, tab1, tab2, crumb)
 	if query != "" {
@@ -517,7 +584,7 @@ func renderExplorer(
 	} else {
 		footer = fmt.Sprintf("%sEnter open · Backspace/h back · 1/2 Services/Exceptions · j/k move · / filter · r refresh · i inspector · q quit%s", gray, reset)
 	}
-	lines = append(lines, truncRight(footer, cols))
+	lines = append(lines, truncRight(footer, cols-1))
 
 	var out strings.Builder
 	out.WriteString("\x1b[H")
